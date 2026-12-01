@@ -8,13 +8,13 @@
 	import { blob, tree, site } from '$lib/site';
 </script>
 
-<Seo title="Showcase" description="Programs built with DeniseUI: the form designer, the squint text editor, a widget gallery, a record editor and a small web browser — with the commands that run them." />
+<Seo title="Showcase" description="Programs built with DeniseUI: the form designer, the squint text editor, the Alpymist Linux distribution's own apps, a widget gallery, a record editor and a small web browser — with the commands that run them." />
 
 <section class="mx-auto max-w-7xl px-4 pt-14 pb-10">
 	<span class="badge badge-soft badge-primary">Built with it</span>
 	<h1 class="mt-3 text-4xl font-bold sm:text-5xl">Showcase</h1>
 	<p class="mt-4 max-w-3xl text-lg text-base-content/70">
-		Real programs, not mock-ups. Two of them ship as downloads, one is a separate project, and the rest are in the repository with a command each. Every screenshot here came out of the program itself.
+		Real programs, not mock-ups. Two of them ship as downloads, two are separate projects, and the rest are in the repository with a command each. Every screenshot here came out of the program itself.
 	</p>
 </section>
 

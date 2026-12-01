@@ -40,6 +40,18 @@ export const programs: Program[] = [
 		tags: ['application', 'desktop', 'separate project']
 	},
 	{
+		id: 'alpymist',
+		name: 'Alpymist',
+		what: 'A Linux distribution whose own apps are all DeniseUI',
+		body:
+			'Alpymist is built on Alpine, with a curated Hyprland desktop. Every program it wrote itself is drawn with DeniseUI: the boot splash, the installer, the login and lock screens, Settings, the software store, the menu, the popups under the bar, the password prompt, the screensavers and Solitaire. The splash, the installer and the login screen run before any desktop exists, straight on DRM/KMS; the rest are Wayland windows and layer surfaces.',
+		shot: 'alpymist-settings.webp',
+		alt: 'Alpymist Settings on its Appearance page, with style, accent colour, text size and a grid of wallpapers, over a mountain desktop',
+		source: 'https://github.com/bisand/alpymist',
+		external: 'https://github.com/bisand/alpymist',
+		tags: ['Linux distribution', 'desktop and panel', 'separate project']
+	},
+	{
 		id: 'gallery',
 		name: 'gallery',
 		what: 'Every widget live, with a theme editor beside them',
