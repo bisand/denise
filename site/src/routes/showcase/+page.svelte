@@ -14,7 +14,7 @@
 	<span class="badge badge-soft badge-primary">Built with it</span>
 	<h1 class="mt-3 text-4xl font-bold sm:text-5xl">Showcase</h1>
 	<p class="mt-4 max-w-3xl text-lg text-base-content/70">
-		Real programs, not mock-ups. Two of them ship as downloads, two are separate projects, and the rest are in the repository with a command each. Every screenshot here came out of the program itself.
+		Real programs, not mock-ups. The form designer, squint and Alpymist ship as downloads, the last two as separate projects, and the rest are in the repository with a command each. Every screenshot here came out of the program itself.
 	</p>
 </section>
 
