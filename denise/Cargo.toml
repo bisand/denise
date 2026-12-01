@@ -1,6 +1,6 @@
 [package]
 name = "denise"
-description = "Direct-rendering UI toolkit for embedded Linux and systems without a desktop environment."
+description = "Direct-rendering UI toolkit in Rust for Windows, macOS and Linux, down to embedded Linux with no desktop environment."
 readme = "README.md"
 keywords = ["gui", "embedded", "framebuffer", "kiosk", "no-std"]
 categories = ["gui", "embedded", "rendering", "no-std"]

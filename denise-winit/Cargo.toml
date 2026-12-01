@@ -1,6 +1,6 @@
 [package]
 name = "denise-winit"
-description = "Desktop development and preview backend for Denise, on winit + softbuffer."
+description = "Desktop backend for Denise on Windows, macOS and Linux, on winit + softbuffer."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
