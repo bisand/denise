@@ -5,8 +5,8 @@
 
 # DeniseUI
 
-**A direct-rendering UI toolkit in Rust, for embedded Linux and systems without a
-desktop environment.**
+**A direct-rendering UI toolkit in Rust for Windows, macOS and Linux — down to
+embedded Linux with no desktop environment at all.**
 
 [![CI](https://github.com/bisand/denise/actions/workflows/ci.yml/badge.svg)](https://github.com/bisand/denise/actions/workflows/ci.yml)
 [![crates.io](https://img.shields.io/crates/v/denise?color=CBA6F7&label=crates.io)](https://crates.io/crates/denise)
@@ -24,16 +24,18 @@ drawing with the same rasteriser it uses on a panel.
 
 </div>
 
-Kiosks, digital signage, industrial HMIs, Raspberry Pi panels, in-vehicle displays.
+Desktop apps on Windows, macOS and Linux: [Alpymist](https://alpymist.org) builds
+its own apps on it. And kiosks, digital signage, industrial HMIs, Raspberry Pi
+panels, in-vehicle displays.
 
-No X11. No Wayland. No browser engine. No managed runtime. One static binary that
-opens the display, draws, and reads input.
+On a panel: no X11, no Wayland, no browser engine, no managed runtime. One static
+binary that opens the display, draws, and reads input.
 
 ```toml
 [dependencies]
 denise = "0.33"
 denise-ui = "0.33"
-denise-winit = "0.33"    # develop on a desktop
+denise-winit = "0.33"    # desktop apps: Windows, macOS, Linux
 # denise-drm = "0.33"    # ship on a display with no compositor
 # denise-image = "0.33"  # decode PNG, JPEG, GIF and BMP
 ```
@@ -252,7 +254,7 @@ megapixel.
 |---|---|---|
 | Bare Linux, DRM/KMS | `denise-drm` | ✅ Pi 3 A+ at 1920×1080, async page flips, hardware cursor plane, console restored on exit |
 | Bare Linux, fbdev | `denise-fbdev` | ✅ fallback when there is no `/dev/dri` |
-| Desktop: macOS, Windows, Linux | `denise-winit` | ✅ development and preview; `Present::Gpu` behind the `gpu` feature |
+| Desktop: macOS, Windows, Linux | `denise-winit` | ✅ desktop apps, and development and preview for a panel; `Present::Gpu` behind the `gpu` feature |
 | Desktop, on the GPU | `denise-wgpu` | 🚧 a `Painter` on wgpu, for the designer and large windows; parity-tested against the rasteriser |
 | Embedded in a macOS app | `denise-macos` | ✅ `NSView` over a CoreGraphics bitmap context |
 | Embedded in a Windows app | `denise-win32` | ✅ child `HWND` over a DIB section |
@@ -367,10 +369,10 @@ framebuffer.
 | [`denise-forms`](https://crates.io/crates/denise-forms) | Loads a `.dform` file into a widget tree at runtime | `std` |
 | [`denise-keyboard`](https://crates.io/crates/denise-keyboard) | On-screen keyboard: a shelf of keys that emits what hardware emits | `std` |
 | [`denise-video`](https://crates.io/crates/denise-video) | V4L2 hardware decode onto a DRM plane, zero-copy | Linux |
-| [`denise-drm`](https://crates.io/crates/denise-drm) | Linux DRM/KMS — the primary target | Linux |
+| [`denise-drm`](https://crates.io/crates/denise-drm) | Linux DRM/KMS, for displays with no compositor | Linux |
 | [`denise-fbdev`](https://crates.io/crates/denise-fbdev) | Linux fbdev fallback | Linux |
 | [`denise-evdev`](https://crates.io/crates/denise-evdev) | Input devices, console muting | Linux |
-| [`denise-winit`](https://crates.io/crates/denise-winit) | Desktop development and preview | any |
+| [`denise-winit`](https://crates.io/crates/denise-winit) | Desktop apps: Windows, macOS, Linux | any |
 | [`denise-macos`](https://crates.io/crates/denise-macos) | Embeddable `NSView` | macOS |
 | [`denise-win32`](https://crates.io/crates/denise-win32) | Child-`HWND` control | Windows |
 | [`denise-activex`](https://crates.io/crates/denise-activex) | COM/ActiveX shim, scriptable | Windows |
