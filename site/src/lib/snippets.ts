@@ -93,6 +93,6 @@ intptr_t rects = denise_ui_damage(ui, damage, DENISE_MAX_DAMAGE_RECTS);`
 export const install = `[dependencies]
 denise = "VERSION"
 denise-ui = "VERSION"
-denise-winit = "VERSION"    # develop on a desktop
+denise-winit = "VERSION"    # Windows, macOS, Linux
 # denise-drm = "VERSION"    # ship on a display with no compositor
 # denise-image = "VERSION"  # decode PNG, JPEG, GIF and BMP`;

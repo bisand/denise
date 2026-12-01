@@ -74,15 +74,15 @@
 		<div class="min-w-0">
 			<div class="flex flex-wrap items-center gap-2">
 				<span class="badge badge-soft badge-primary font-mono">Rust</span>
-				<span class="badge badge-soft badge-secondary">embedded Linux</span>
-				<span class="badge badge-soft badge-accent">no desktop required</span>
+				<span class="badge badge-soft badge-secondary">Windows · macOS · Linux</span>
+				<span class="badge badge-soft badge-accent">embedded, no desktop</span>
 			</div>
 			<h1 class="mt-5 text-5xl leading-[1.05] font-bold tracking-tight sm:text-6xl">
 				Pixels <span class="text-gradient">straight to the panel</span>.
 			</h1>
 			<p class="mt-5 max-w-xl text-lg text-base-content/75">
-				DeniseUI is a direct-rendering UI toolkit for kiosks, digital signage, industrial HMIs, Raspberry Pi panels and in-vehicle displays.
-				No X11. No Wayland. No browser engine. No managed runtime. One static binary that opens the display, draws, and reads input.
+				DeniseUI is a direct-rendering UI toolkit for desktop apps on Windows, macOS and Linux (<a href="https://alpymist.org" class="link" rel="noopener">Alpymist</a> builds its own apps on it), and for kiosks, digital signage, industrial HMIs, Raspberry Pi panels and in-vehicle displays.
+				On a panel: no X11, no Wayland, no browser engine, no managed runtime. One static binary that opens the display, draws, and reads input.
 			</p>
 			<div class="mt-7 flex flex-wrap gap-3">
 				<a href="{base}/docs/getting-started/" class="btn btn-primary btn-lg">

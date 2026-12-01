@@ -11,7 +11,7 @@
 				{site.name}
 			</div>
 			<p class="text-base-content/70">
-				A direct-rendering UI toolkit in Rust, for embedded Linux and machines with no desktop environment.
+				A direct-rendering UI toolkit in Rust for Windows, macOS and Linux, down to embedded Linux with no desktop environment.
 			</p>
 			<p class="text-base-content/60">MIT licensed. Made in Norway by <a href={site.authorUrl} class="link" rel="noopener">{site.author}</a>.</p>
 		</aside>

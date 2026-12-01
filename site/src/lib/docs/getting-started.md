@@ -13,7 +13,7 @@ The toolkit needs Rust 1.95 or later. All the crates share one version number, a
 [dependencies]
 denise = "__DENISE_MINOR__"
 denise-ui = "__DENISE_MINOR__"
-denise-winit = "__DENISE_MINOR__"    # develop on a desktop
+denise-winit = "__DENISE_MINOR__"    # Windows, macOS, Linux
 # denise-drm = "__DENISE_MINOR__"    # ship on a display with no compositor
 # denise-image = "__DENISE_MINOR__"  # decode PNG, JPEG, GIF and BMP
 ```
@@ -22,7 +22,7 @@ denise-winit = "__DENISE_MINOR__"    # develop on a desktop
 |---|---|
 | `denise` | Geometry, colour, the pixel buffer contract, input events, damage tracking and theming. `no_std + alloc`, no platform code, `forbid(unsafe_code)`. |
 | `denise-ui` | The scene graph, the scene stack, the widgets and the cursor sprite. |
-| `denise-winit` | A window on macOS, Windows or Linux, for development and preview. |
+| `denise-winit` | A window on macOS, Windows or Linux: for desktop apps, and to develop and preview a panel app. |
 | `denise-drm` | Linux DRM/KMS: the display itself, with no X, no Wayland and no compositor. |
 
 **The backend is the application's choice, and it is made with a cargo feature.** A library cannot make it for you: `aarch64-unknown-linux-gnu` is the same target on a kiosk Pi and on a Pi running a desktop, so any probe would be wrong half the time. A feature also means the kiosk build never compiles winit at all.
