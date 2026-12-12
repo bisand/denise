@@ -194,21 +194,12 @@ windows-sys
 
 [denise-evdev]
 bitflags
-bitvec
-cfg-if
-cfg_aliases
 errno
-evdev
-funty
 libc
 linux-raw-sys
-nix
-radium
 rustix
-tap
 windows-link
 windows-sys
-wyz
 
 [denise-video]
 bitflags

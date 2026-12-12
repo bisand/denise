@@ -13,6 +13,7 @@ use denise::{InputEvent, InputSource, Point, Size};
 use crate::codes::{abs, btn};
 use crate::error::EvdevError;
 use crate::layout::{self, Layout};
+use crate::node::Node;
 use crate::translate::{AbsAxis, RawEvent, Translator};
 
 /// What a device can report.
@@ -69,9 +70,8 @@ impl core::fmt::Display for Capabilities {
 /// One open input device, with its own translation state.
 #[derive(Debug)]
 pub struct InputDevice {
-    device: evdev::Device,
+    node: Node,
     path: PathBuf,
-    name: String,
     capabilities: Capabilities,
     translator: Translator,
 }
@@ -84,7 +84,7 @@ impl InputDevice {
 
     /// The device's self-reported name.
     pub fn name(&self) -> &str {
-        &self.name
+        &self.node.name
     }
 
     /// What the device can report.
@@ -104,7 +104,7 @@ impl InputDevice {
 
 impl AsRawFd for InputDevice {
     fn as_raw_fd(&self) -> RawFd {
-        self.device.as_raw_fd()
+        self.node.as_raw_fd()
     }
 }
 
@@ -141,8 +141,10 @@ impl InputBackend {
     /// Devices that cannot be opened are skipped rather than fatal: a machine with
     /// one unreadable node and one good keyboard should still take input.
     pub fn open_all(surface: Size) -> Result<Self, EvdevError> {
-        let devices: Vec<InputDevice> = evdev::enumerate()
-            .filter_map(|(path, device)| adopt(path, device, surface))
+        let devices: Vec<InputDevice> = event_nodes()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|path| adopt(path, surface))
             .collect();
 
         if devices.is_empty() {
@@ -183,22 +185,9 @@ impl InputBackend {
     /// only cure would be restarting the application. Measured on a Pi 3 with a
     /// Logitech unifying receiver: the node appeared 775 seconds after boot.
     fn rescan(&mut self) {
-        let Ok(entries) = std::fs::read_dir(DEV_INPUT) else {
+        let Some(present) = event_nodes() else {
             return;
         };
-
-        let mut present: Vec<PathBuf> = entries
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| name.starts_with("event"))
-            })
-            .collect();
-        // Deterministic order, so a device that appears twice in one scan cannot
-        // land in a different slot than it would have at startup.
-        present.sort();
 
         // Gone first: a descriptor for a removed device stays readable and always
         // returns an error, which would otherwise be polled forever.
@@ -213,10 +202,7 @@ impl InputBackend {
             // A node that mdev has created but not yet chowned fails here with
             // EACCES. That is not final: the chmod is an IN_ATTRIB of its own, so
             // this runs again in a moment and succeeds the second time.
-            let Ok(device) = evdev::Device::open(&path) else {
-                continue;
-            };
-            if let Some(device) = adopt(path, device, self.surface) {
+            if let Some(device) = adopt(path, self.surface) {
                 self.devices.push(device);
                 self.changed = true;
             }
@@ -338,29 +324,21 @@ impl InputSource for InputBackend {
         }
 
         for device in &mut self.devices {
-            let Ok(events) = device.device.fetch_events() else {
+            self.scratch.clear();
+            if device.node.read(&mut self.scratch).is_err() {
                 // WouldBlock is the normal case: nothing to read right now.
                 continue;
-            };
-
-            self.scratch.clear();
-            let now = SystemTime::now();
-            for event in events {
-                // The kernel's own timestamp, so queuing before this read is
-                // included rather than invisible.
-                self.last_event_age = now.duration_since(event.timestamp()).ok();
-                let at = event
-                    .timestamp()
-                    .duration_since(SystemTime::UNIX_EPOCH)
-                    .unwrap_or_default();
-                self.scratch.push((
-                    RawEvent::new(event.event_type().0, event.code(), event.value()),
-                    at,
-                ));
             }
 
             if self.scratch.is_empty() {
                 continue;
+            }
+
+            // The kernel's own timestamp, so queuing before this read is
+            // included rather than invisible.
+            if let Some(&(_, at)) = self.scratch.last() {
+                let now = SystemTime::now();
+                self.last_event_age = now.duration_since(SystemTime::UNIX_EPOCH + at).ok();
             }
 
             // Every pointing device drives the same cursor, so hand the shared
@@ -374,39 +352,48 @@ impl InputSource for InputBackend {
     }
 }
 
-/// Prepares one opened device, or `None` if it reports nothing usable.
-fn adopt(path: PathBuf, device: evdev::Device, surface: Size) -> Option<InputDevice> {
-    let capabilities = classify(&device);
+/// The event nodes there are, or `None` if `/dev/input` could not be listed.
+///
+/// In a fixed order, so a device cannot land in a different slot after a rescan
+/// than it would have at startup.
+fn event_nodes() -> Option<Vec<PathBuf>> {
+    let mut nodes: Vec<PathBuf> = std::fs::read_dir(DEV_INPUT)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("event"))
+        })
+        .collect();
+    nodes.sort();
+    Some(nodes)
+}
+
+/// Opens and prepares one device, or `None` if it cannot be opened or reports
+/// nothing usable.
+fn adopt(path: PathBuf, surface: Size) -> Option<InputDevice> {
+    let node = Node::open(&path).ok()?;
+    let capabilities = classify(&node);
     if capabilities.is_empty() {
         return None;
     }
 
-    let name = device.name().unwrap_or("<unnamed>").to_owned();
     let mut translator = Translator::new(surface);
     translator.set_touchpad(capabilities.touchpad);
 
     // An absolute device is unusable without knowing what its readings are out
     // of, and every device has its own range.
-    if let Some(axes) = device.supported_absolute_axes() {
-        for axis in axes.iter() {
-            let info = device
-                .get_absinfo()
-                .ok()
-                .and_then(|mut all| all.find(|(code, _)| *code == axis).map(|(_, info)| info));
-            if let Some(info) = info {
-                translator.set_abs_range(axis.0, AbsAxis::new(info.minimum(), info.maximum()));
-            }
+    for axis in node.axes.iter() {
+        if let Some(range) = node.range(axis) {
+            translator.set_abs_range(axis, range);
         }
     }
 
-    // Polling must never stall the frame loop; the loop decides when to sleep,
-    // and it does that on the descriptors, not in here.
-    device.set_nonblocking(true).ok()?;
-
     Some(InputDevice {
-        device,
+        node,
         path,
-        name,
         capabilities,
         translator,
     })
@@ -437,20 +424,16 @@ fn watch_dev_input() -> Option<OwnedFd> {
 }
 
 /// Works out what a device can report, from what it says it supports.
-fn classify(device: &evdev::Device) -> Capabilities {
-    let abs_axes = device.supported_absolute_axes();
-    let keys = device.supported_keys();
-
-    let has_abs = |code: u16| abs_axes.is_some_and(|axes| axes.iter().any(|axis| axis.0 == code));
-    let has_key = |code: u16| keys.is_some_and(|k| k.iter().any(|key| key.0 == code));
+fn classify(node: &Node) -> Capabilities {
+    let has_abs = |code: u16| node.axes.has(code);
+    let has_key = |code: u16| node.keys.has(code);
 
     // A finger tool on something that is not a screen: a touchpad. The kernel
     // marks a touchscreen INPUT_PROP_DIRECT, because where it is touched is where
     // it points; a touchpad has the same slots and no such mark. A pen tablet
     // is not a screen either, and reports a pen: its positions are absolute, so
     // it stays a pointer that goes where the pen is.
-    let direct = device.properties().contains(evdev::PropType::DIRECT);
-    let touchpad = !direct
+    let touchpad = !node.direct
         && has_key(btn::TOOL_FINGER)
         && !has_key(btn::TOOL_PEN)
         && (has_abs(abs::X) || has_abs(abs::MT_POSITION_X));

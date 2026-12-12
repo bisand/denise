@@ -49,6 +49,10 @@ pub mod codes;
 pub mod keymap;
 pub mod translate;
 
+// The tests of what it does with dropped events run everywhere.
+#[cfg(any(target_os = "linux", test))]
+mod node;
+
 /// Keyboard layouts, re-exported from [`denise_layout`].
 ///
 /// They lived here until 0.16, and a position-to-character table is no more

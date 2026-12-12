@@ -83,7 +83,6 @@ denise-wgpu = { version = "0.33.0", path = "denise-wgpu" }
 kdl = { version = "6.7", default-features = false, features = ["span"] }
 
 drm = "0.15"
-evdev = "0.13"
 memmap2 = "0.9"
 bytemuck = "1.25"
 drm-fourcc = "2.2"
