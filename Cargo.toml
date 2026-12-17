@@ -106,7 +106,7 @@ objc2-quartz-core = { version = "0.3", default-features = false, features = ["st
 windows = "0.62"
 windows-core = "0.62"
 winit = "0.30"
-wgpu = "30"
+wgpu = "31"
 pollster = "1.0"
 softbuffer = "0.4"
 
