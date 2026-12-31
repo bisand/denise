@@ -114,7 +114,7 @@ pub use select::{Select, open_select};
 pub use slider::Slider;
 pub use spinner::Spinner;
 pub use style::{Align, Orientation};
-pub use table::{Column, Table};
+pub use table::{Column, SortOrder, Table};
 pub use tabs::{TabEvent, Tabs, tab_rect};
 pub use text_area::{ClipboardRequest, Pos, Span, TextArea, TextBuffer, TextDocument, end_of};
 pub use text_input::TextInput;

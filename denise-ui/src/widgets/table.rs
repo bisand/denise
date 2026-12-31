@@ -83,6 +83,15 @@ impl From<&str> for Column {
     }
 }
 
+/// Which way a sorted column runs. See [`Table::set_sorted`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SortOrder {
+    /// Smallest first; the marker points up.
+    Ascending,
+    /// Largest first; the marker points down.
+    Descending,
+}
+
 /// Rows of cells under a pinned header, at most one row selected.
 ///
 /// ```
@@ -133,7 +142,13 @@ impl From<&str> for Column {
 /// Cells are text. A grid of live widgets — editors in cells, buttons in
 /// cells — is a different thing, and `examples/table-editor` shows the
 /// pattern this toolkit prefers: select a row, edit it in a form beside the
-/// table. Sorting belongs to the application, which owns the data.
+/// table.
+///
+/// Sorting belongs to the application, which owns the data. The table does the
+/// two halves only it can: [`on_header`](Table::on_header) reports which title
+/// was pressed, and [`set_sorted`](Table::set_sorted) marks the column the
+/// application sorted by. A header is a pointer's way in, so an application
+/// that sorts wants a key for it as well.
 #[derive(Clone, Debug)]
 pub struct Table<M> {
     columns: Vec<Column>,
@@ -145,6 +160,8 @@ pub struct Table<M> {
     row_height: Option<i32>,
     selection: Option<fn(usize) -> M>,
     activation: Option<fn(usize) -> M>,
+    header: Option<fn(usize) -> M>,
+    sorted: Option<(usize, SortOrder)>,
     single_click: bool,
     clicks: ClickPair,
     role: Role,
@@ -166,6 +183,8 @@ impl<M> Table<M> {
             row_height: None,
             selection: Some(message),
             activation: None,
+            header: None,
+            sorted: None,
             single_click: false,
             clicks: ClickPair::default(),
             role: Role::Primary,
@@ -186,6 +205,8 @@ impl<M> Table<M> {
             row_height: None,
             selection: None,
             activation: None,
+            header: None,
+            sorted: None,
             single_click: false,
             clicks: ClickPair::default(),
             role: Role::Primary,
@@ -206,6 +227,14 @@ impl<M> Table<M> {
     /// double-click.
     pub fn on_activate(mut self, message: fn(usize) -> M) -> Self {
         self.activation = Some(message);
+        self
+    }
+
+    /// Sets the message sent with a column's index when its title is pressed.
+    ///
+    /// Without one, a press on the header does nothing.
+    pub fn on_header(mut self, message: fn(usize) -> M) -> Self {
+        self.header = Some(message);
         self
     }
 
@@ -254,6 +283,19 @@ impl<M> Table<M> {
     /// application should make itself, with [`set_scroll`](Table::set_scroll).
     pub fn set_selected(&mut self, index: Option<usize>) {
         self.selected = index.filter(|index| *index < self.rows.len());
+    }
+
+    /// The column marked as sorted, and which way.
+    #[inline]
+    pub const fn sorted(&self) -> Option<(usize, SortOrder)> {
+        self.sorted
+    }
+
+    /// Marks a column's title with the way its rows run, or unmarks them all.
+    ///
+    /// Only the marker: the rows stay in the order the application gave them.
+    pub fn set_sorted(&mut self, sorted: Option<(usize, SortOrder)>) {
+        self.sorted = sorted;
     }
 
     /// The index of the first row inside the window.
@@ -394,6 +436,19 @@ impl<M> Table<M> {
         (index < self.rows.len()).then_some(index)
     }
 
+    /// Which column's title is under `point`, if any. The gap between two
+    /// titles belongs to the one before it, so the strip has no dead spots.
+    fn header_at(&self, bounds: Rect, row_height: i32, point: Point) -> Option<usize> {
+        if !bounds.contains(point) || point.y - bounds.y >= row_height {
+            return None;
+        }
+        let spans = column_spans(bounds.width, &self.columns, padding(self.style.size_px));
+        let x = point.x - bounds.x;
+        // A column squeezed to nothing has no title to press.
+        let hit = spans.iter().rposition(|&(at, w)| w > 0 && at <= x);
+        hit.or_else(|| spans.iter().position(|&(_, w)| w > 0))
+    }
+
     /// Moves the selection, dragging the window along, and reports it.
     fn select(&mut self, target: Option<usize>, fits: usize, ctx: &mut EventCtx<'_, M>) -> Handled {
         let Some(target) = target else {
@@ -439,6 +494,24 @@ impl<M> Table<M> {
 const fn padding(size_px: u16) -> i32 {
     let half = size_px as i32 / 2;
     if half < 4 { 4 } else { half }
+}
+
+/// A small triangle in the middle of `slot`, as wide as it, drawn because the
+/// built-in font has no glyph for one.
+fn sort_marker(canvas: &mut Pen<'_>, slot: Rect, order: SortOrder, color: denise::Color) {
+    let height = slot.width / 2;
+    let top = slot.y + (slot.height - height) / 2;
+    let (base, tip) = match order {
+        SortOrder::Ascending => (top + height, top),
+        SortOrder::Descending => (top, top + height),
+    };
+    // 8.8 fixed point, which is what the rasteriser takes.
+    let points = [
+        (slot.x * 256, base * 256),
+        (slot.right() * 256, base * 256),
+        (slot.x * 256 + slot.width * 128, tip * 256),
+    ];
+    canvas.fill_polygon_fx(&points, color);
 }
 
 /// Where each column sits inside a row of `width`: `(x offset, width)` pairs.
@@ -512,8 +585,29 @@ impl<M: 'static> Widget<M> for Table<M> {
         let header = Rect::new(bounds.x, bounds.y, bounds.width, row_height);
         let (strip, title_color) = interactive_pair(ctx.theme, Role::Base200, ctx.state);
         canvas.fill_rect(header, strip);
-        for (column, &(x, w)) in self.columns.iter().zip(&spans) {
-            let cell = Rect::new(bounds.x + x, header.y, w, header.height);
+        for (c, (column, &(x, w))) in self.columns.iter().zip(&spans).enumerate() {
+            let mut cell = Rect::new(bounds.x + x, header.y, w, header.height);
+            if let Some((sorted, order)) = self.sorted
+                && sorted == c
+                && !cell.is_empty()
+            {
+                // Beside the title, on the side away from the edge it lines up
+                // on, so that it can belong to no other column. A title too
+                // long for both is cut short rather than the marker.
+                let mark = i32::from(self.style.size_px / 2).max(6);
+                let taken = (mark + pad / 2).min(cell.width);
+                let text = ctx.text.measure_line(self.style, &column.title);
+                cell.width -= taken;
+                let text = text.min(cell.width);
+                let at = if column.align == Align::End {
+                    cell.x += taken;
+                    cell.right() - text - taken
+                } else {
+                    cell.x + column.align.offset(cell.width, text) + text + taken - mark
+                };
+                let slot = Rect::new(at, cell.y, mark, cell.height);
+                sort_marker(&mut canvas.with_clip(header), slot, order, title_color);
+            }
             if cell.is_empty() || column.title.is_empty() {
                 continue;
             }
@@ -655,6 +749,12 @@ impl<M: 'static> Widget<M> for Table<M> {
                 ..
             }) => {
                 let Some(row) = self.row_at(ctx.bounds, row_height, *position) else {
+                    if let Some(message) = self.header
+                        && let Some(column) = self.header_at(ctx.bounds, row_height, *position)
+                    {
+                        ctx.emit(message(column));
+                        return Handled::Yes;
+                    }
                     return Handled::No;
                 };
                 let intent = self.clicks.classify(row, ctx.now_ms, self.single_click);
@@ -748,6 +848,11 @@ impl<M> Describe for Table<M> {
             "Emitted on Enter, or a double press.",
         ),
         Property::new(
+            "on-header",
+            PropertyKind::Message(Payload::Index),
+            "Emitted with the column's index when its title is pressed, for an application that sorts.",
+        ),
+        Property::new(
             "activate-on-click",
             PropertyKind::Bool,
             "A single press activates as well as selects.",
@@ -793,7 +898,9 @@ impl<M> Describe for Table<M> {
             // where they live. See `PropertyKind::List`, and
             // `PropertyKind::Placeholder` for `row`, which the application
             // replaces at run time.
-            "on-select" | "on-activate" | "column" | "row" => return Err(Mismatch::Supplied),
+            "on-select" | "on-activate" | "on-header" | "column" | "row" => {
+                return Err(Mismatch::Supplied);
+            }
             "activate-on-click" => self.single_click = value.as_bool()?,
             "row-height" => self.row_height = Some(value.as_int()?.max(1)),
             "role" => self.role = value.as_role()?,
@@ -922,6 +1029,58 @@ mod tests {
             None,
             "below the last row is nobody's"
         );
+    }
+
+    /// Every pixel of the header belongs to a title, the rows below it do not,
+    /// and a column with no room left has nothing to press.
+    #[test]
+    fn a_press_on_the_header_finds_its_column() {
+        let t = table(5).with_row_height(20);
+        let bounds = Rect::new(10, 10, 400, 100);
+        let at = |x, y| t.header_at(bounds, 20, Point::new(x, y));
+        assert_eq!(at(10, 15), Some(0), "the padding before the first title");
+        assert_eq!(at(100, 15), Some(0));
+        assert_eq!(at(250, 15), Some(1));
+        assert_eq!(at(409, 15), Some(2), "the padding after the last title");
+        assert_eq!(at(100, 35), None, "a row is not the header");
+        assert_eq!(at(500, 15), None, "outside");
+
+        let narrow = Rect::new(0, 0, 100, 100);
+        assert_eq!(t.header_at(narrow, 20, Point::new(99, 5)), Some(0));
+    }
+
+    /// Pressed through the tree, a title sends its message and selects no row;
+    /// a table nobody asked for one from sends nothing.
+    #[test]
+    fn a_pressed_title_is_reported_and_selects_nothing() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Said {
+            Row(usize),
+            Title(usize),
+        }
+        let press = |table: Table<Said>| {
+            let mut ui = crate::Ui::new(denise::Size::new(400, 200), theme::DARK);
+            let root = ui.root();
+            let id = ui.add(root, table.with_rows(rows(5)), Rect::new(0, 0, 400, 200));
+            let position = Point::new(395, 5);
+            for state in [ElementState::Down, ElementState::Up] {
+                ui.handle(&[InputEvent::PointerButton {
+                    button: denise::PointerButton::Left,
+                    state,
+                    position,
+                    modifiers: denise::Modifiers::NONE,
+                }]);
+            }
+            let said: Vec<Said> = ui.drain_messages().collect();
+            let selected = ui.widget::<Table<Said>>(id.unwrap()).unwrap().selected();
+            (said, selected)
+        };
+        let plain = || Table::new(columns(), Said::Row);
+        assert_eq!(
+            press(plain().on_header(Said::Title)),
+            (alloc::vec![Said::Title(2)], None)
+        );
+        assert_eq!(press(plain()), (Vec::new(), None));
     }
 
     // — columns —
