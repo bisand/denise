@@ -878,6 +878,7 @@ folds would be unusable.
 | `on-select` | message (index) | — | |
 | `on-activate` | message (index) | — | |
 | `on-header` | message (index) | — | The column whose title was pressed. |
+| `multi-select` | bool | `#false` | Several rows can be marked at once, with Shift and Ctrl. |
 | `activate-on-click` | bool | `#false` | |
 | `row-height` | integer | theme's `size_field` | |
 | `role` | [role](#roles) | `primary` | |

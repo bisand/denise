@@ -1,10 +1,13 @@
 //! Columns of cells under a pinned header.
 
+use alloc::collections::BTreeSet;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use denise::Pen;
-use denise::{ElementState, InputEvent, KeyCode, Point, Radius, Rect, Role, Theme};
+use denise::{
+    ElementState, InputEvent, KeyCode, Modifiers, Point, PointerButton, Radius, Rect, Role, Theme,
+};
 use denise_text::TextStyle;
 
 use crate::widget::{
@@ -92,7 +95,8 @@ pub enum SortOrder {
     Descending,
 }
 
-/// Rows of cells under a pinned header, at most one row selected.
+/// Rows of cells under a pinned header, one of them selected, or
+/// [several](Table::multi_select).
 ///
 /// ```
 /// # use denise_ui::widgets::{Column, Table};
@@ -154,6 +158,12 @@ pub struct Table<M> {
     columns: Vec<Column>,
     rows: Vec<Vec<String>>,
     selected: Option<usize>,
+    /// Whether more than one row can be marked.
+    multi: bool,
+    /// The marked rows, all of them real; empty unless `multi`.
+    marks: BTreeSet<usize>,
+    /// Where a range held open with Shift starts.
+    anchor: Option<usize>,
     hovered: Option<usize>,
     /// Index of the first row inside the window.
     scroll: usize,
@@ -178,6 +188,9 @@ impl<M> Table<M> {
             columns: columns.into_iter().map(Into::into).collect(),
             rows: Vec::new(),
             selected: None,
+            multi: false,
+            marks: BTreeSet::new(),
+            anchor: None,
             hovered: None,
             scroll: 0,
             row_height: None,
@@ -200,6 +213,9 @@ impl<M> Table<M> {
             columns: columns.into_iter().map(Into::into).collect(),
             rows: Vec::new(),
             selected: None,
+            multi: false,
+            marks: BTreeSet::new(),
+            anchor: None,
             hovered: None,
             scroll: 0,
             row_height: None,
@@ -245,6 +261,27 @@ impl<M> Table<M> {
         self
     }
 
+    /// Lets several rows be marked at once, the way a file browser does.
+    ///
+    /// [`selected`](Table::selected) is then the *current* row, where the
+    /// keyboard is and the focus ring is drawn, and [`marked`](Table::marked)
+    /// are the rows an action applies to. The two usually move together:
+    ///
+    /// - a click, or a key that moves, marks that row alone;
+    /// - with Shift, everything from the last row marked without it;
+    /// - Ctrl-click, or Ctrl+Space, marks or unmarks one row and leaves the
+    ///   rest, and Ctrl with a key that moves only moves. ⌘ does as Ctrl;
+    /// - Ctrl+A marks every row;
+    /// - a secondary click on a marked row leaves the marks, so that a menu
+    ///   opened there is about all of them.
+    ///
+    /// The select message is sent whenever either changes, with the current
+    /// row, and the application reads the marks. Touch marks one row.
+    pub fn multi_select(mut self) -> Self {
+        self.multi = true;
+        self
+    }
+
     /// Sets the initially selected row. Out of range selects nothing.
     pub fn with_selected(mut self, index: Option<usize>) -> Self {
         self.set_selected(index);
@@ -281,8 +318,29 @@ impl<M> Table<M> {
     /// The window does not move: this is the application writing state, and
     /// yanking the view to wherever the write landed is a decision the
     /// application should make itself, with [`set_scroll`](Table::set_scroll).
+    ///
+    /// With [`multi_select`](Table::multi_select), the row is marked alone.
     pub fn set_selected(&mut self, index: Option<usize>) {
         self.selected = index.filter(|index| *index < self.rows.len());
+        self.anchor = self.selected;
+        self.marks.clear();
+        if self.multi {
+            self.marks.extend(self.selected);
+        }
+    }
+
+    /// The marked rows, in order. Always empty without
+    /// [`multi_select`](Table::multi_select).
+    pub fn marked(&self) -> impl ExactSizeIterator<Item = usize> + '_ {
+        self.marks.iter().copied()
+    }
+
+    /// Marks these rows and no others **without emitting anything**, leaving
+    /// the current row where it is. Rows that do not exist are left out, and
+    /// without [`multi_select`](Table::multi_select) all of them are.
+    pub fn set_marked(&mut self, rows: impl IntoIterator<Item = usize>) {
+        let count = if self.multi { self.rows.len() } else { 0 };
+        self.marks = rows.into_iter().filter(|row| *row < count).collect();
     }
 
     /// The column marked as sorted, and which way.
@@ -334,8 +392,8 @@ impl<M> Table<M> {
             .map_or("", String::as_str)
     }
 
-    /// Replaces every row, dropping a selection that no longer exists and
-    /// clamping the window back into range.
+    /// Replaces every row, dropping a selection that no longer exists, and any
+    /// marks but the selected row's, and clamping the window back into range.
     pub fn set_rows(
         &mut self,
         rows: impl IntoIterator<Item = impl IntoIterator<Item = impl Into<String>>>,
@@ -450,20 +508,55 @@ impl<M> Table<M> {
     }
 
     /// Moves the selection, dragging the window along, and reports it.
-    fn select(&mut self, target: Option<usize>, fits: usize, ctx: &mut EventCtx<'_, M>) -> Handled {
+    fn select(
+        &mut self,
+        target: Option<usize>,
+        how: Mark,
+        fits: usize,
+        ctx: &mut EventCtx<'_, M>,
+    ) -> Handled {
         let Some(target) = target else {
             // At the end already; the key was still ours — see `List::select`.
             return Handled::Yes;
         };
         self.ensure_visible(target, fits);
-        if self.selected == Some(target) {
-            return Handled::Yes;
-        }
+        let moved = self.selected != Some(target);
+        let marked = self.multi && self.mark(target, how);
         self.selected = Some(target);
-        if let Some(message) = self.selection {
+        if (moved || marked)
+            && let Some(message) = self.selection
+        {
             ctx.emit(message(target));
         }
         Handled::Yes
+    }
+
+    /// Changes the marks for a visit to `row`, reporting whether any changed.
+    fn mark(&mut self, row: usize, how: Mark) -> bool {
+        let marks = match how {
+            Mark::Leave => return false,
+            Mark::Toggle => {
+                if !self.marks.remove(&row) {
+                    self.marks.insert(row);
+                }
+                self.anchor = Some(row);
+                return true;
+            }
+            Mark::Only => {
+                self.anchor = Some(row);
+                BTreeSet::from([row])
+            }
+            Mark::Through => {
+                // Rows may have gone since the anchor was set.
+                let last = self.rows.len().saturating_sub(1);
+                let from = self.anchor.or(self.selected).unwrap_or(row).min(last);
+                self.anchor = Some(from);
+                (from.min(row)..=from.max(row)).collect()
+            }
+        };
+        let changed = marks != self.marks;
+        self.marks = marks;
+        changed
     }
 
     /// Reports an activation, if anybody asked for one.
@@ -487,6 +580,24 @@ impl<M> Table<M> {
             Some(index) => index.checked_sub(1),
         }
     }
+}
+
+/// What visiting a row does to the marks of a table that has them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mark {
+    /// This row and no other.
+    Only,
+    /// Everything from the anchor to this row.
+    Through,
+    /// This row the other way round, the rest as they were.
+    Toggle,
+    /// Nothing.
+    Leave,
+}
+
+/// Whether the key that adds to a selection is held: Ctrl, or ⌘ on a Mac.
+const fn adding(held: Modifiers) -> bool {
+    held.contains(Modifiers::CTRL) || held.contains(Modifiers::SUPER)
 }
 
 /// Space between a cell's content and its column's edge.
@@ -639,7 +750,13 @@ impl<M: 'static> Widget<M> for Table<M> {
                 bounds.width,
                 row_height,
             );
-            let kind = if self.selected == Some(index) {
+            let current = self.selected == Some(index);
+            let marked = if self.multi {
+                self.marks.contains(&index)
+            } else {
+                current
+            };
+            let kind = if marked {
                 RowKind::Selected
             } else if hovered == Some(index) {
                 RowKind::Hovered
@@ -650,7 +767,7 @@ impl<M: 'static> Widget<M> for Table<M> {
             if kind != RowKind::Resting {
                 canvas.fill_rounded_rect(row, radius, fill);
             }
-            if kind == RowKind::Selected && ctx.state.contains(VisualState::FOCUSED) {
+            if current && ctx.state.contains(VisualState::FOCUSED) {
                 focus_ring(ctx.theme, row, radius, canvas);
             }
             for (c, (column, &(x, w))) in self.columns.iter().zip(&spans).enumerate() {
@@ -738,16 +855,18 @@ impl<M: 'static> Widget<M> for Table<M> {
                 self.scroll = scroll;
                 Handled::Yes
             }
-            Event::Input(InputEvent::PointerButton {
-                state: ElementState::Up,
-                position,
-                ..
-            })
-            | Event::Input(InputEvent::TouchUp {
-                position,
-                cancelled: false,
-                ..
-            }) => {
+            Event::Input(
+                input @ (InputEvent::PointerButton {
+                    state: ElementState::Up,
+                    position,
+                    ..
+                }
+                | InputEvent::TouchUp {
+                    position,
+                    cancelled: false,
+                    ..
+                }),
+            ) => {
                 let Some(row) = self.row_at(ctx.bounds, row_height, *position) else {
                     if let Some(message) = self.header
                         && let Some(column) = self.header_at(ctx.bounds, row_height, *position)
@@ -757,11 +876,32 @@ impl<M: 'static> Widget<M> for Table<M> {
                     }
                     return Handled::No;
                 };
+                let how = match input {
+                    InputEvent::PointerButton { button, .. }
+                        if *button != PointerButton::Left && self.marks.contains(&row) =>
+                    {
+                        Mark::Leave
+                    }
+                    InputEvent::PointerButton { modifiers, .. } if adding(*modifiers) => {
+                        Mark::Toggle
+                    }
+                    InputEvent::PointerButton { modifiers, .. }
+                        if modifiers.contains(Modifiers::SHIFT) =>
+                    {
+                        Mark::Through
+                    }
+                    _ => Mark::Only,
+                };
+                if self.multi && how != Mark::Only {
+                    // Marking is not half of a double-click.
+                    self.clicks.forget();
+                    return self.select(Some(row), how, fits, ctx);
+                }
                 let intent = self.clicks.classify(row, ctx.now_ms, self.single_click);
                 // Selection first, always — the second click of a pair finds
                 // the row selected and emits nothing, so a pair is one
                 // selection and one activation.
-                let handled = self.select(Some(row), fits, ctx);
+                let handled = self.select(Some(row), Mark::Only, fits, ctx);
                 if intent == Intent::Activate {
                     self.activate(row, ctx);
                 }
@@ -770,31 +910,51 @@ impl<M: 'static> Widget<M> for Table<M> {
             Event::Input(InputEvent::Key {
                 code,
                 state: ElementState::Down,
+                modifiers,
                 ..
-            }) if ctx.state.contains(VisualState::FOCUSED) => match code {
-                KeyCode::ArrowDown => self.select(self.step(true), fits, ctx),
-                KeyCode::ArrowUp => self.select(self.step(false), fits, ctx),
-                KeyCode::Home => self.select((!self.rows.is_empty()).then_some(0), fits, ctx),
-                KeyCode::End => self.select(self.rows.len().checked_sub(1), fits, ctx),
-                KeyCode::PageDown => {
-                    let target = self
-                        .selected
-                        .map_or(0, |index| index + fits.max(1))
-                        .min(self.rows.len().saturating_sub(1));
-                    self.select((!self.rows.is_empty()).then_some(target), fits, ctx)
-                }
-                KeyCode::PageUp => {
-                    let target = self
-                        .selected
-                        .map_or(0, |index| index.saturating_sub(fits.max(1)));
-                    self.select((!self.rows.is_empty()).then_some(target), fits, ctx)
-                }
-                KeyCode::Enter | KeyCode::NumpadEnter => match self.selected {
-                    Some(row) => self.activate(row, ctx),
-                    None => Handled::No,
-                },
-                _ => Handled::No,
-            },
+            }) if ctx.state.contains(VisualState::FOCUSED) => {
+                let last = self.rows.len().checked_sub(1);
+                let page = fits.max(1);
+                let how = if modifiers.contains(Modifiers::SHIFT) {
+                    Mark::Through
+                } else if adding(*modifiers) {
+                    Mark::Leave
+                } else {
+                    Mark::Only
+                };
+                let target = match code {
+                    KeyCode::ArrowDown => self.step(true),
+                    KeyCode::ArrowUp => self.step(false),
+                    KeyCode::Home => last.map(|_| 0),
+                    KeyCode::End => last,
+                    KeyCode::PageDown => {
+                        last.map(|last| self.selected.map_or(0, |row| row + page).min(last))
+                    }
+                    KeyCode::PageUp => {
+                        last.map(|_| self.selected.map_or(0, |row| row.saturating_sub(page)))
+                    }
+                    KeyCode::Enter | KeyCode::NumpadEnter => {
+                        return match self.selected {
+                            Some(row) => self.activate(row, ctx),
+                            None => Handled::No,
+                        };
+                    }
+                    KeyCode::Space if self.multi && adding(*modifiers) => {
+                        return self.select(self.selected, Mark::Toggle, fits, ctx);
+                    }
+                    KeyCode::A if self.multi && adding(*modifiers) => {
+                        let current = self.selected.or(last.map(|_| 0));
+                        self.set_marked(0..self.rows.len());
+                        self.selected = current;
+                        if let (Some(row), Some(message)) = (current, self.selection) {
+                            ctx.emit(message(row));
+                        }
+                        return Handled::Yes;
+                    }
+                    _ => return Handled::No,
+                };
+                self.select(target, how, fits, ctx)
+            }
             _ => Handled::No,
         }
     }
@@ -858,6 +1018,11 @@ impl<M> Describe for Table<M> {
             "A single press activates as well as selects.",
         ),
         Property::new(
+            "multi-select",
+            PropertyKind::Bool,
+            "Several rows can be marked at once, with Shift and Ctrl.",
+        ),
+        Property::new(
             "row-height",
             PropertyKind::Int { min: 16, max: 200 },
             "Height of every row in logical pixels, overriding the theme's field height.",
@@ -882,6 +1047,7 @@ impl<M> Describe for Table<M> {
             // all, so a property left at its default need not be written out.
             "selected" => Value::Int(i32::try_from(self.selected?).unwrap_or(i32::MAX)),
             "activate-on-click" => Value::Bool(self.single_click),
+            "multi-select" => Value::Bool(self.multi),
             "row-height" => Value::Int(self.row_height?),
             "role" => Value::role(self.role),
             "size" => Value::Int(i32::from(self.style.size_px)),
@@ -902,6 +1068,10 @@ impl<M> Describe for Table<M> {
                 return Err(Mismatch::Supplied);
             }
             "activate-on-click" => self.single_click = value.as_bool()?,
+            "multi-select" => {
+                self.multi = value.as_bool()?;
+                self.set_selected(self.selected);
+            }
             "row-height" => self.row_height = Some(value.as_int()?.max(1)),
             "role" => self.role = value.as_role()?,
             "size" => self.style.size_px = value.as_size()?,
@@ -1081,6 +1251,85 @@ mod tests {
             (alloc::vec![Said::Title(2)], None)
         );
         assert_eq!(press(plain()), (Vec::new(), None));
+    }
+
+    // — marks —
+
+    /// One hand through every way of marking, on the tree, the way it is used.
+    #[test]
+    fn marks_follow_the_modifiers_and_a_plain_table_has_none() {
+        use denise::Modifiers as M;
+        struct Hand(crate::Ui<usize>, crate::NodeId, u64);
+        impl Hand {
+            fn marks(&self) -> Vec<usize> {
+                self.0
+                    .widget::<Table<usize>>(self.1)
+                    .unwrap()
+                    .marked()
+                    .collect()
+            }
+            fn click(&mut self, row: i32, button: PointerButton, modifiers: M) -> Vec<usize> {
+                self.2 += 1000;
+                self.0.tick(self.2);
+                for state in [ElementState::Down, ElementState::Up] {
+                    self.0.handle(&[InputEvent::PointerButton {
+                        button,
+                        state,
+                        position: Point::new(50, 20 * (row + 1) + 5),
+                        modifiers,
+                    }]);
+                }
+                self.marks()
+            }
+            fn key(&mut self, code: KeyCode, modifiers: M) -> Vec<usize> {
+                self.0.handle(&[InputEvent::Key {
+                    code,
+                    state: ElementState::Down,
+                    repeat: false,
+                    modifiers,
+                }]);
+                self.marks()
+            }
+        }
+        let hand = |table: Table<usize>| {
+            let mut ui = crate::Ui::new(denise::Size::new(400, 200), theme::DARK);
+            let root = ui.root();
+            let table = table.with_rows(rows(6)).with_row_height(20);
+            let id = ui.add(root, table, Rect::new(0, 0, 400, 200)).unwrap();
+            ui.focus(Some(id));
+            Hand(ui, id, 0)
+        };
+        let (left, right) = (PointerButton::Left, PointerButton::Right);
+        let mut h = hand(Table::new(columns(), |row| row).multi_select());
+
+        assert_eq!(h.click(1, left, M::NONE), [1]);
+        assert_eq!(h.click(3, left, M::SHIFT), [1, 2, 3]);
+        assert_eq!(h.click(2, left, M::SHIFT), [1, 2], "the same anchor");
+        assert_eq!(h.click(5, left, M::CTRL), [1, 2, 5]);
+        assert_eq!(h.click(1, left, M::CTRL), [2, 5]);
+        assert_eq!(h.click(5, right, M::NONE), [2, 5], "a menu about both");
+        assert_eq!(h.click(4, right, M::NONE), [4], "a menu about another");
+
+        assert_eq!(h.key(KeyCode::ArrowUp, M::SHIFT), [3, 4]);
+        assert_eq!(h.key(KeyCode::Home, M::CTRL), [3, 4], "only moved");
+        assert_eq!(h.key(KeyCode::Space, M::CTRL), [0, 3, 4]);
+        assert_eq!(h.key(KeyCode::End, M::SHIFT), [0, 1, 2, 3, 4, 5]);
+        assert_eq!(h.key(KeyCode::ArrowUp, M::NONE), [4]);
+        h.0.drain_messages();
+        assert_eq!(h.key(KeyCode::A, M::CTRL).len(), 6);
+        assert_eq!(h.0.drain_messages().collect::<Vec<_>>(), [4]);
+
+        // Fewer rows, and nothing marked that is not there.
+        let table = h.0.widget_mut::<Table<usize>>(h.1).unwrap();
+        table.set_marked([1, 99]);
+        assert_eq!(table.marked().collect::<Vec<_>>(), [1]);
+        table.set_rows(rows(2));
+        assert_eq!(h.marks(), [], "the current row was the fifth");
+
+        let mut plain = hand(Table::new(columns(), |row| row));
+        plain.click(1, left, M::NONE);
+        assert_eq!(plain.click(3, left, M::SHIFT), []);
+        assert_eq!(plain.0.drain_messages().collect::<Vec<_>>(), [1, 3]);
     }
 
     // — columns —
