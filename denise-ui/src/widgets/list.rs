@@ -15,8 +15,8 @@ use crate::widgets::describe::{
     Describe, DynDescribe, Group, Mismatch, Payload, Property, PropertyKind, ROLES, Value,
 };
 use crate::widgets::style::{
-    Align, ClickPair, Intent, RowKind, columns, draw_aligned, focus_ring, hovered_row, row_colors,
-    soft_row_colors,
+    Align, ClickPair, Intent, RowKind, columns, draw_aligned, elided, focus_ring, hovered_row,
+    row_colors, soft_row_colors,
 };
 
 /// One row: a label, and optionally something before and after it.
@@ -687,9 +687,9 @@ impl<M: 'static> Widget<M> for List<M> {
                 if text.is_empty() || box_of.is_empty() {
                     continue;
                 }
-                // Clipped to its own column, so a label longer than the space it
-                // was given is cut off rather than drawn across the value at the
-                // other end of the row.
+                // A label longer than the space it was given ends in an ellipsis
+                // rather than being drawn across the value at the other end.
+                let text = elided(ctx.text, self.style, text, box_of.width);
                 let mut column = canvas.with_clip(box_of);
                 draw_aligned(
                     &mut column,
@@ -697,7 +697,7 @@ impl<M: 'static> Widget<M> for List<M> {
                     self.style,
                     box_of,
                     (align, Align::Center),
-                    text,
+                    &text,
                     content,
                 );
             }
