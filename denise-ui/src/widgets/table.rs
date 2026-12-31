@@ -971,6 +971,13 @@ impl<M: 'static> Widget<M> for Table<M> {
                 grid.width,
                 grid.height,
             );
+            // Tiles side by side are told apart when both are marked.
+            let row = if self.tiles.is_some() {
+                let (width, height) = ((row.width - 4).max(0), (row.height - 4).max(0));
+                Rect::new(row.x + 2, row.y + 2, width, height)
+            } else {
+                row
+            };
             let current = self.selected == Some(index);
             let marked = if self.multi {
                 self.marks.contains(&index)

@@ -251,15 +251,15 @@ pub(crate) fn soft_row_colors(
     }
 }
 
-/// A role's colour for a drawing on `fill`, or `content` where the role could
-/// not be told from it.
+/// A role's colour for a drawing on `fill`, moved towards `content` for as long
+/// as it could not be told from the fill.
 pub(crate) fn tint(theme: &Theme, role: Role, fill: Color, content: Color) -> Color {
     let color = theme.color(role);
-    if contrast_x100(fill, color) >= AA_LARGE {
-        color
-    } else {
-        content
-    }
+    (0..=u8::MAX)
+        .step_by(15)
+        .map(|part| color.mix(content, part))
+        .find(|&color| contrast_x100(fill, color) >= AA_LARGE)
+        .unwrap_or(content)
 }
 
 /// How many bytes of `text` fit in `width`, in whole characters.
@@ -423,6 +423,8 @@ mod tests {
                         let (fill, text) =
                             soft_row_colors(&theme, state, role, kind, true, surface);
                         assert!(contrast_x100(fill, text) >= AA, "{} {role:?}", theme.name);
+                        let drawn = tint(&theme, Role::Warning, fill, text);
+                        assert!(contrast_x100(fill, drawn) >= AA_LARGE, "{}", theme.name);
                         fill
                     });
                 assert_ne!(rest, hover, "{}", theme.name);

@@ -4,6 +4,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use denise::Pen;
+use denise::icon::{Icon, Shape};
 use denise::{
     Color, ElementState, InputEvent, KeyCode, Point, PointerButton, Radius, Rect, Role, Size, Theme,
 };
@@ -616,8 +617,20 @@ fn open<M: Clone + 'static>(
     Some(menu)
 }
 
-/// The tick before a checked row.
-const CHECK: &str = "\u{2713}";
+/// The tick before a checked row: drawn, since few fonts have a glyph for it.
+static CHECK: Icon = Icon::new(&[Shape::fore(&[
+    (4, 54),
+    (16, 42),
+    (38, 64),
+    (84, 16),
+    (96, 28),
+    (38, 88),
+])]);
+
+/// The side of the square the tick is drawn in.
+fn tick_side(style: TextStyle) -> i32 {
+    (i32::from(style.size_px) * 3 / 4).max(6)
+}
 /// How long the pointer rests on another row before the submenu that is
 /// open beside the row it left follows it. Long enough to cross the corner
 /// of a row on the way into the submenu; short enough not to feel late.
@@ -665,7 +678,7 @@ impl Geometry {
             pad_y,
             inset: pad_y,
             pad_x: (s * 4 / 5).max(6),
-            tick_w: text.measure_line(style, CHECK) + (s / 2).max(3),
+            tick_w: tick_side(style) + (s / 2).max(3),
             keys_gap: s * 2,
             chevron_w: (s * 3 / 5).max(4) + (s / 2).max(3),
             radius_panel: theme.radius(Radius::Box).max(s / 3),
@@ -1119,7 +1132,7 @@ impl<M: 'static> Menu<M> {
         let fg_normal = theme.color(Role::BaseContent);
         let dim = fg_normal.mix(theme.color(Role::Base200), 140);
         let rule = theme.color(Role::Base300).mix(fg_normal, 40);
-        let tick_gap = g.tick_w - ctx.text.measure_line(self.style, CHECK);
+        let tick_gap = g.tick_w - tick_side(self.style);
 
         for (i, item) in items.iter().enumerate() {
             let row = g.row_rect(rect, items, i);
@@ -1147,8 +1160,9 @@ impl<M: 'static> Menu<M> {
             let baseline = row.y + (row.height - g.line_h) / 2 + g.ascent;
             let x = row.x + g.pad_x;
             if item.checked {
-                ctx.text
-                    .draw_line(canvas, self.style, Point::new(x, baseline), CHECK, fg);
+                let side = tick_side(self.style);
+                let at = Rect::new(x, row.y + (row.height - side) / 2, side, side);
+                canvas.draw_icon(&CHECK, at, fg, fg);
             }
             ctx.text.draw_line(
                 canvas,
