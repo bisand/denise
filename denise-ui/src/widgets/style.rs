@@ -1,7 +1,10 @@
 //! Shared visual vocabulary, so the widgets agree with each other.
 
+use alloc::borrow::Cow;
+use alloc::vec::Vec;
+
 use denise::Pen;
-use denise::theme::{AA_LARGE, contrast_x100, derive_content};
+use denise::theme::{AA, AA_LARGE, contrast_x100, derive_content};
 use denise::{Color, Point, Rect, Role, Size, Theme};
 use denise_text::{TextEngine, TextStyle};
 
@@ -208,6 +211,84 @@ pub(crate) fn row_colors(
     }
 }
 
+/// How much of a role's colour a softly selected row takes on, of 255.
+const SOFT_MIX: u8 = 72;
+
+/// [`row_colors`] for rows that lie flat on `surface` and are selected with a
+/// tint of the role rather than all of it.
+///
+/// The text keeps the surface's own colour wherever that stays readable, so a
+/// selected row looks like the same row, chosen. A `Base*` role is a surface
+/// already, and is taken as it is: a tint of one could not be seen.
+pub(crate) fn soft_row_colors(
+    theme: &Theme,
+    state: VisualState,
+    role: Role,
+    kind: RowKind,
+    enabled: bool,
+    surface: Role,
+) -> (Color, Color) {
+    let (surface, content) = theme.pair(surface);
+    let disabled = state.contains(VisualState::DISABLED);
+    let fill = match kind {
+        RowKind::Resting => surface,
+        RowKind::Hovered => surface.mix(content, HOVER_MIX),
+        RowKind::Selected if disabled => theme.color(Role::Base300),
+        RowKind::Selected if matches!(role, Role::Base100 | Role::Base200 | Role::Base300) => {
+            theme.color(role)
+        }
+        RowKind::Selected => surface.mix(theme.color(role), SOFT_MIX),
+    };
+    let content = if contrast_x100(fill, content) >= AA {
+        content
+    } else {
+        derive_content(fill, AA)
+    };
+    if enabled && !disabled {
+        (fill, content)
+    } else {
+        (fill, muted(fill, content))
+    }
+}
+
+/// A role's colour for a drawing on `fill`, or `content` where the role could
+/// not be told from it.
+pub(crate) fn tint(theme: &Theme, role: Role, fill: Color, content: Color) -> Color {
+    let color = theme.color(role);
+    if contrast_x100(fill, color) >= AA_LARGE {
+        color
+    } else {
+        content
+    }
+}
+
+/// How many bytes of `text` fit in `width`, in whole characters.
+pub(crate) fn fitting(engine: &mut TextEngine, style: TextStyle, text: &str, width: i32) -> usize {
+    if engine.measure_line(style, text) <= width {
+        return text.len();
+    }
+    // Text only gets wider, so the edge can be searched for.
+    let ends: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
+    let past = ends.partition_point(|&end| engine.measure_line(style, &text[..end]) <= width);
+    past.checked_sub(1).map_or(0, |last| ends[last])
+}
+
+/// `text`, or as much of its beginning as fits in `width` with an ellipsis.
+pub(crate) fn elided<'a>(
+    engine: &mut TextEngine,
+    style: TextStyle,
+    text: &'a str,
+    width: i32,
+) -> Cow<'a, str> {
+    const MORE: &str = "\u{2026}";
+    if fitting(engine, style, text, width) == text.len() {
+        return Cow::Borrowed(text);
+    }
+    let room = width - engine.measure_line(style, MORE);
+    let end = fitting(engine, style, text, room);
+    Cow::Owned(alloc::format!("{}{MORE}", text[..end].trim_end()))
+}
+
 /// The row to highlight under the pointer.
 ///
 /// `None` unless the tree still says the pointer is over this widget. The tree
@@ -328,6 +409,43 @@ mod tests {
         // Content wider than its box overflows to the left of it, not off the
         // right, which keeps the first characters readable.
         assert_eq!(Align::Center.offset(20, 100), -40);
+    }
+
+    #[test]
+    fn a_soft_row_is_readable_and_can_be_told_from_the_rest() {
+        let surfaces = [Role::Base100, Role::Base200];
+        let roles = [Role::Primary, Role::Secondary, Role::Base300, Role::Error];
+        for theme in Theme::BUILT_IN {
+            for (surface, role) in surfaces.iter().flat_map(|s| roles.map(|r| (*s, r))) {
+                let [rest, hover, chosen] = [RowKind::Resting, RowKind::Hovered, RowKind::Selected]
+                    .map(|kind| {
+                        let state = VisualState::NONE;
+                        let (fill, text) =
+                            soft_row_colors(&theme, state, role, kind, true, surface);
+                        assert!(contrast_x100(fill, text) >= AA, "{} {role:?}", theme.name);
+                        fill
+                    });
+                assert_ne!(rest, hover, "{}", theme.name);
+                assert_ne!(rest, chosen, "{} {role:?}", theme.name);
+            }
+        }
+    }
+
+    #[test]
+    fn text_that_does_not_fit_ends_in_an_ellipsis_and_what_does_is_left_alone() {
+        let mut engine = TextEngine::new();
+        let style = TextStyle::built_in(16);
+        let text = "bl\u{e5}b\u{e6}rsyltet\u{f8}y.txt";
+        let full = engine.measure_line(style, text);
+        assert_eq!(elided(&mut engine, style, text, full), text);
+        for width in 0..full {
+            let short = elided(&mut engine, style, text, width);
+            assert!(short.ends_with('\u{2026}'));
+            assert!(
+                engine.measure_line(style, &short)
+                    <= width.max(engine.measure_line(style, "\u{2026}"))
+            );
+        }
     }
 
     #[test]

@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use denise::Pen;
 use denise::icon::Icon;
-use denise::{ElementState, InputEvent, KeyCode, Point, Radius, Rect, Role, Theme};
+use denise::{Color, ElementState, InputEvent, KeyCode, Point, Radius, Rect, Role, Theme};
 use denise_text::{TextEngine, TextStyle};
 
 use crate::widget::{
@@ -16,6 +16,7 @@ use crate::widgets::describe::{
 };
 use crate::widgets::style::{
     Align, ClickPair, Intent, RowKind, columns, draw_aligned, focus_ring, hovered_row, row_colors,
+    soft_row_colors,
 };
 
 /// One row: a label, and optionally something before and after it.
@@ -232,6 +233,8 @@ pub struct List<M> {
     single_click: bool,
     clicks: ClickPair,
     role: Role,
+    /// What the rows lie flat on, when they do.
+    soft: Option<Role>,
     style: TextStyle,
 }
 
@@ -251,6 +254,7 @@ impl<M> List<M> {
             single_click: false,
             clicks: ClickPair::default(),
             role: Role::Primary,
+            soft: None,
             style: TextStyle::built_in(16),
         }
     }
@@ -268,6 +272,7 @@ impl<M> List<M> {
             single_click: false,
             clicks: ClickPair::default(),
             role: Role::Primary,
+            soft: None,
             style: TextStyle::built_in(16),
         }
     }
@@ -307,6 +312,23 @@ impl<M> List<M> {
     pub fn with_role(mut self, role: Role) -> Self {
         self.role = role;
         self
+    }
+
+    /// Draws the rows flat on `surface` and the selected one with a tint of the
+    /// role, not all of it: for a sidebar, where the rows are not the point.
+    pub fn soft(mut self, surface: Role) -> Self {
+        self.soft = Some(surface);
+        self
+    }
+
+    /// Fill and text colour for one row, in whichever look this list has.
+    fn colors(&self, ctx: &PaintCtx<'_>, kind: RowKind, enabled: bool) -> (Color, Color) {
+        match self.soft {
+            Some(surface) => {
+                soft_row_colors(ctx.theme, ctx.state, self.role, kind, enabled, surface)
+            }
+            None => row_colors(ctx.theme, ctx.state, self.role, kind, enabled),
+        }
     }
 
     /// Sets the rows' font and size.
@@ -597,7 +619,7 @@ impl<M: 'static> Widget<M> for List<M> {
         // The list paints its own background, which is what lets it promise its
         // rows are readable at all: a widget drawing text straight onto whatever
         // a caller happened to put behind it can promise nothing.
-        let (backdrop, _) = row_colors(ctx.theme, ctx.state, self.role, RowKind::Resting, true);
+        let (backdrop, _) = self.colors(ctx, RowKind::Resting, true);
         canvas.fill_rect(bounds, backdrop);
 
         let row_height = self.row_height(ctx.theme);
@@ -620,7 +642,7 @@ impl<M: 'static> Widget<M> for List<M> {
             } else {
                 RowKind::Resting
             };
-            let (fill, content) = row_colors(ctx.theme, ctx.state, self.role, kind, item.enabled);
+            let (fill, content) = self.colors(ctx, kind, item.enabled);
             if kind != RowKind::Resting {
                 canvas.fill_rounded_rect(row, radius, fill);
             }

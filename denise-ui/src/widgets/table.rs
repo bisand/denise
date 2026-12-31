@@ -5,8 +5,10 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use denise::Pen;
+use denise::icon::Icon;
 use denise::{
-    ElementState, InputEvent, KeyCode, Modifiers, Point, PointerButton, Radius, Rect, Role, Theme,
+    Color, ElementState, InputEvent, KeyCode, Modifiers, Point, PointerButton, Radius, Rect, Role,
+    Size, Theme,
 };
 use denise_text::TextStyle;
 
@@ -17,8 +19,8 @@ use crate::widgets::describe::{
     Describe, DynDescribe, Group, Mismatch, Payload, Property, PropertyKind, ROLES, Value,
 };
 use crate::widgets::style::{
-    Align, ClickPair, Intent, RowKind, draw_aligned, focus_ring, hovered_row, interactive_pair,
-    row_colors,
+    Align, ClickPair, Intent, RowKind, draw_aligned, elided, fitting, focus_ring, hovered_row,
+    interactive_pair, muted, row_colors, soft_row_colors, tint,
 };
 
 /// The scroll thumb's width, and the gap between it and the rows.
@@ -38,6 +40,7 @@ pub struct Column {
     /// `None` shares whatever the fixed columns leave.
     width: Option<i32>,
     align: Align,
+    muted: bool,
 }
 
 impl Column {
@@ -47,6 +50,7 @@ impl Column {
             title: title.into(),
             width: Some(width.max(0)),
             align: Align::Start,
+            muted: false,
         }
     }
 
@@ -56,6 +60,7 @@ impl Column {
             title: title.into(),
             width: None,
             align: Align::Start,
+            muted: false,
         }
     }
 
@@ -63,6 +68,13 @@ impl Column {
     /// For numbers, which compare by their ends.
     pub fn align_end(mut self) -> Self {
         self.align = Align::End;
+        self
+    }
+
+    /// Draws this column's cells fainter than the rest: for what is said about
+    /// a row, beside what it is.
+    pub fn muted(mut self) -> Self {
+        self.muted = true;
         self
     }
 
@@ -175,6 +187,12 @@ pub struct Table<M> {
     single_click: bool,
     clicks: ClickPair,
     role: Role,
+    /// What the rows lie flat on, when they do.
+    soft: Option<Role>,
+    /// A drawing for each row, and its colour; empty when there are none.
+    icons: Vec<(&'static Icon, Role)>,
+    /// The size of a tile, when the rows are drawn as tiles.
+    tiles: Option<Size>,
     style: TextStyle,
 }
 
@@ -201,6 +219,9 @@ impl<M> Table<M> {
             single_click: false,
             clicks: ClickPair::default(),
             role: Role::Primary,
+            soft: None,
+            icons: Vec::new(),
+            tiles: None,
             style: TextStyle::built_in(16),
         }
     }
@@ -226,6 +247,9 @@ impl<M> Table<M> {
             single_click: false,
             clicks: ClickPair::default(),
             role: Role::Primary,
+            soft: None,
+            icons: Vec::new(),
+            tiles: None,
             style: TextStyle::built_in(16),
         }
     }
@@ -285,6 +309,14 @@ impl<M> Table<M> {
     /// Sets the initially selected row. Out of range selects nothing.
     pub fn with_selected(mut self, index: Option<usize>) -> Self {
         self.set_selected(index);
+        self
+    }
+
+    /// Draws the rows flat on `surface`, the selected ones with a tint of the
+    /// role and not all of it, and the header as part of the surface: for a
+    /// table that is most of a window.
+    pub fn soft(mut self, surface: Role) -> Self {
+        self.soft = Some(surface);
         self
     }
 
@@ -404,8 +436,30 @@ impl<M> Table<M> {
             .collect();
         self.set_selected(self.selected);
         self.scroll = self.scroll.min(self.rows.len().saturating_sub(1));
+        self.icons.clear();
         // A remembered click points at a row that may now be something else.
         self.clicks.forget();
+    }
+
+    /// Gives each row a drawing, before the text of its first column, in the
+    /// colour of a role where that can be told from the row.
+    ///
+    /// In the order of the rows, and gone with them: set these after
+    /// [`set_rows`](Table::set_rows). A row past the last of them has none, and
+    /// its text still lines up with the others'.
+    pub fn set_icons(&mut self, icons: impl IntoIterator<Item = (&'static Icon, Role)>) {
+        self.icons = icons.into_iter().collect();
+    }
+
+    /// Draws the rows as tiles of this size, side by side, or as rows again.
+    ///
+    /// A tile is its row's icon with the text of its first column under it, on
+    /// two lines if it needs them. Everything else is as it was: the same
+    /// selection, marks and messages, and the header, which still sorts. The
+    /// arrow keys go in all four directions, the scroll moves by whole lines,
+    /// and a line holds as many tiles as fit.
+    pub fn set_tiles(&mut self, tiles: Option<Size>) {
+        self.tiles = tiles;
     }
 
     /// Appends one row, reporting its index.
@@ -464,33 +518,83 @@ impl<M> Table<M> {
         (row * (rows.min(i32::MAX as usize) as i64 + 1)).min(i64::from(i32::MAX)) as i32
     }
 
-    /// The furthest the window can scroll with `fits` rows on screen.
-    fn max_scroll(&self, fits: usize) -> usize {
-        self.rows.len().saturating_sub(fits.max(1))
+    /// How the rows are laid out under the header of a table this size.
+    fn grid(&self, theme: &Theme, bounds: Rect) -> Grid {
+        let row = self.row_height(theme);
+        match self.tiles {
+            None => Grid {
+                across: 1,
+                down: self.visible_rows(theme, bounds.height),
+                width: bounds.width,
+                height: row,
+            },
+            Some(tile) => {
+                let clamp = |side: u32| i32::try_from(side).unwrap_or(i32::MAX).max(1);
+                let (width, height) = (clamp(tile.width), clamp(tile.height));
+                let across = (bounds.width / width).max(1);
+                Grid {
+                    across: across as usize,
+                    down: ((bounds.height - row).max(0) / height) as usize,
+                    // What is left over is shared, so that both edges are used.
+                    width: (bounds.width / across).max(1),
+                    height,
+                }
+            }
+        }
+    }
+
+    /// The furthest the window can scroll.
+    fn max_scroll(&self, grid: Grid) -> usize {
+        let lines = self.rows.len().div_ceil(grid.across);
+        lines.saturating_sub(grid.down.max(1)) * grid.across
+    }
+
+    /// The first row drawn: where the window is, as far as the data allows and
+    /// at the start of a line.
+    fn first(&self, grid: Grid) -> usize {
+        let scroll = self.scroll.min(self.max_scroll(grid));
+        scroll - scroll % grid.across
     }
 
     /// Moves the window so `index` is inside it — `table-editor`'s rule.
-    fn ensure_visible(&mut self, index: usize, fits: usize) {
-        let fits = fits.max(1);
-        if index < self.scroll {
-            self.scroll = index;
-        } else if index >= self.scroll + fits {
-            self.scroll = index + 1 - fits;
+    fn ensure_visible(&mut self, index: usize, grid: Grid) {
+        let (line, first) = (index / grid.across, self.scroll / grid.across);
+        let down = grid.down.max(1);
+        if line < first {
+            self.scroll = line * grid.across;
+        } else if line >= first + down {
+            self.scroll = (line + 1 - down) * grid.across;
         }
     }
 
-    /// Which row is under `point`, if any. Points in the header, in the empty
-    /// space after the last row, or outside the bounds belong to no row.
-    fn row_at(&self, bounds: Rect, row_height: i32, point: Point) -> Option<usize> {
-        if self.rows.is_empty() || !bounds.contains(point) {
+    /// Scrolls just as far as it takes to show `row` in a table with these
+    /// `bounds`, and not at all if it is on screen already.
+    ///
+    /// For an application that has moved the selection itself; see
+    /// [`set_selected`](Table::set_selected).
+    pub fn reveal(&mut self, row: usize, theme: &Theme, bounds: Rect) {
+        if row < self.rows.len() {
+            let grid = self.grid(theme, bounds);
+            self.scroll = self.first(grid);
+            self.ensure_visible(row, grid);
+        }
+    }
+
+    /// Which row is under `point` in a table with these `bounds`, if any.
+    /// Points in the header, in the empty space after the last row, or outside
+    /// the bounds belong to no row.
+    pub fn row_at(&self, theme: &Theme, bounds: Rect, point: Point) -> Option<usize> {
+        let top = bounds.y + self.row_height(theme);
+        if self.rows.is_empty() || !bounds.contains(point) || point.y < top {
             return None;
         }
-        let inside = point.y - bounds.y;
-        if inside < row_height {
-            return None; // the header
+        let grid = self.grid(theme, bounds);
+        let line = ((point.y - top) / grid.height) as usize;
+        let across = ((point.x - bounds.x) / grid.width) as usize;
+        if across >= grid.across {
+            return None;
         }
-        let slot = ((inside - row_height) / row_height.max(1)) as usize;
-        let index = self.scroll.checked_add(slot)?;
+        let index = self.first(grid).checked_add(line * grid.across + across)?;
         (index < self.rows.len()).then_some(index)
     }
 
@@ -512,14 +616,14 @@ impl<M> Table<M> {
         &mut self,
         target: Option<usize>,
         how: Mark,
-        fits: usize,
+        grid: Grid,
         ctx: &mut EventCtx<'_, M>,
     ) -> Handled {
         let Some(target) = target else {
             // At the end already; the key was still ours — see `List::select`.
             return Handled::Yes;
         };
-        self.ensure_visible(target, fits);
+        self.ensure_visible(target, grid);
         let moved = self.selected != Some(target);
         let marked = self.multi && self.mark(target, how);
         self.selected = Some(target);
@@ -567,19 +671,134 @@ impl<M> Table<M> {
         Handled::Yes
     }
 
-    /// One step in the direction of travel, or `None` at the end. No wrap,
+    /// `by` rows in the direction of travel, or `None` at the end. No wrap,
     /// for [`List`](super::List)'s reason. From nothing, lands on the near end.
-    fn step(&self, forward: bool) -> Option<usize> {
-        let count = self.rows.len();
-        if count == 0 {
-            return None;
-        }
+    fn step(&self, forward: bool, by: usize) -> Option<usize> {
+        let last = self.rows.len().checked_sub(1)?;
         match self.selected {
-            None => Some(if forward { 0 } else { count - 1 }),
-            Some(index) if forward => (index + 1 < count).then_some(index + 1),
-            Some(index) => index.checked_sub(1),
+            None => Some(if forward { 0 } else { last }),
+            Some(index) if forward && index + by <= last => Some(index + by),
+            // Down from above a short last line still gets to it.
+            Some(index) if forward && index / by < last / by => Some(last),
+            Some(_) if forward => None,
+            Some(index) => index.checked_sub(by),
         }
     }
+
+    /// Fill and text colour for one row, in whichever look this table has.
+    fn colors(&self, ctx: &PaintCtx<'_>, kind: RowKind) -> (Color, Color) {
+        match self.soft {
+            Some(surface) => soft_row_colors(ctx.theme, ctx.state, self.role, kind, true, surface),
+            None => row_colors(ctx.theme, ctx.state, self.role, kind, true),
+        }
+    }
+
+    /// The cells of one row, at the places its header's titles have.
+    fn paint_cells(
+        &self,
+        ctx: &mut PaintCtx<'_>,
+        canvas: &mut Pen<'_>,
+        index: usize,
+        row: Rect,
+        spans: &[(i32, i32)],
+        (fill, content): (Color, Color),
+    ) {
+        for (c, (column, &(x, w))) in self.columns.iter().zip(spans).enumerate() {
+            let mut cell = Rect::new(row.x + x, row.y, w, row.height);
+            if c == 0 && !self.icons.is_empty() {
+                let side = (i32::from(self.style.size_px) * 5 / 4).min(row.height);
+                if let Some(&(icon, role)) = self.icons.get(index) {
+                    let at = Rect::new(cell.x, row.y + (row.height - side) / 2, side, side);
+                    let color = tint(ctx.theme, role, fill, content);
+                    canvas.with_clip(cell).draw_icon(icon, at, color, fill);
+                }
+                let taken = (side + padding(self.style.size_px)).min(cell.width);
+                cell.x += taken;
+                cell.width -= taken;
+            }
+            let text = self.cell(index, c);
+            if cell.is_empty() || text.is_empty() {
+                continue;
+            }
+            let text = elided(ctx.text, self.style, text, cell.width);
+            let color = if column.muted {
+                muted(fill, content)
+            } else {
+                content
+            };
+            draw_aligned(
+                &mut canvas.with_clip(cell),
+                ctx.text,
+                self.style,
+                cell,
+                (column.align, Align::Center),
+                &text,
+                color,
+            );
+        }
+    }
+
+    /// One row as a tile: its icon, and the text of its first column under it.
+    fn paint_tile(
+        &self,
+        ctx: &mut PaintCtx<'_>,
+        canvas: &mut Pen<'_>,
+        index: usize,
+        tile: Rect,
+        (fill, content): (Color, Color),
+    ) {
+        let pad = padding(self.style.size_px) / 2;
+        let line = ctx.text.measure(self.style, "Mg").height as i32;
+        let inner = Rect::new(tile.x + pad, tile.y, (tile.width - pad * 2).max(0), line);
+        let text_height = line * 2 + pad;
+        let side = (tile.height - text_height - pad * 2)
+            .min(inner.width)
+            .max(0);
+        if let Some(&(icon, role)) = self.icons.get(index) {
+            let x = tile.x + (tile.width - side) / 2;
+            let at = Rect::new(x, tile.y + pad, side, side);
+            canvas.draw_icon(icon, at, tint(ctx.theme, role, fill, content), fill);
+        }
+        let text = self.cell(index, 0);
+        let end = fitting(ctx.text, self.style, text, inner.width);
+        // Between two words if there is such a place in the later half of it.
+        let end = if end < text.len() {
+            let gap = |c: char| matches!(c, ' ' | '-' | '_' | '.');
+            let word = text[..end].rfind(gap).map(|at| at + 1);
+            word.filter(|&at| at * 2 > end).unwrap_or(end)
+        } else {
+            end
+        };
+        let (first, rest) = text.split_at(end);
+        let rest = elided(ctx.text, self.style, rest.trim_start(), inner.width);
+        for (n, text) in [first, &rest].into_iter().enumerate() {
+            let at = Rect {
+                y: tile.bottom() - text_height + line * n as i32,
+                ..inner
+            };
+            draw_aligned(
+                &mut canvas.with_clip(at),
+                ctx.text,
+                self.style,
+                at,
+                (Align::Center, Align::Center),
+                text,
+                content,
+            );
+        }
+    }
+}
+
+/// Where the rows go under the header: side by side as tiles, or one a line.
+#[derive(Clone, Copy, Debug)]
+struct Grid {
+    /// Rows on a line.
+    across: usize,
+    /// Whole lines on screen.
+    down: usize,
+    /// The size of each row's rectangle.
+    width: i32,
+    height: i32,
 }
 
 /// What visiting a row does to the marks of a table that has them.
@@ -609,7 +828,7 @@ const fn padding(size_px: u16) -> i32 {
 
 /// A small triangle in the middle of `slot`, as wide as it, drawn because the
 /// built-in font has no glyph for one.
-fn sort_marker(canvas: &mut Pen<'_>, slot: Rect, order: SortOrder, color: denise::Color) {
+fn sort_marker(canvas: &mut Pen<'_>, slot: Rect, order: SortOrder, color: Color) {
     let height = slot.width / 2;
     let top = slot.y + (slot.height - height) / 2;
     let (base, tip) = match order {
@@ -688,13 +907,17 @@ impl<M: 'static> Widget<M> for Table<M> {
 
         // The backdrop, exactly as `List` paints its own: a widget drawing
         // text onto whatever happened to be behind it can promise nothing.
-        let (backdrop, _) = row_colors(ctx.theme, ctx.state, self.role, RowKind::Resting, true);
+        let (backdrop, content) = self.colors(ctx, RowKind::Resting);
         canvas.fill_rect(bounds, backdrop);
 
         // The header: pinned, on its own recessed strip, titles placed by the
         // same spans as the cells below them.
         let header = Rect::new(bounds.x, bounds.y, bounds.width, row_height);
-        let (strip, title_color) = interactive_pair(ctx.theme, Role::Base200, ctx.state);
+        let (strip, title_color) = if self.soft.is_some() {
+            (backdrop, muted(backdrop, content))
+        } else {
+            interactive_pair(ctx.theme, Role::Base200, ctx.state)
+        };
         canvas.fill_rect(header, strip);
         for (c, (column, &(x, w))) in self.columns.iter().zip(&spans).enumerate() {
             let mut cell = Rect::new(bounds.x + x, header.y, w, header.height);
@@ -736,19 +959,17 @@ impl<M: 'static> Widget<M> for Table<M> {
 
         // The rows that fit, and only those: rows outside the window are not
         // iterated, which is the whole virtualisation story.
-        let fits = self.visible_rows(ctx.theme, bounds.height);
-        let scroll = self.scroll.min(self.max_scroll(fits));
+        let grid = self.grid(ctx.theme, bounds);
+        let fits = grid.down * grid.across;
+        let scroll = self.first(grid);
         let hovered = hovered_row(ctx.state, self.hovered);
-        for slot in 0..fits {
-            let index = scroll + slot;
-            let Some(cells) = self.rows.get(index) else {
-                break;
-            };
+        for index in (scroll..self.rows.len()).take(fits) {
+            let slot = index - scroll;
             let row = Rect::new(
-                bounds.x,
-                bounds.y + row_height * (slot as i32 + 1),
-                bounds.width,
-                row_height,
+                bounds.x + grid.width * (slot % grid.across) as i32,
+                bounds.y + row_height + grid.height * (slot / grid.across) as i32,
+                grid.width,
+                grid.height,
             );
             let current = self.selected == Some(index);
             let marked = if self.multi {
@@ -763,29 +984,17 @@ impl<M: 'static> Widget<M> for Table<M> {
             } else {
                 RowKind::Resting
             };
-            let (fill, content) = row_colors(ctx.theme, ctx.state, self.role, kind, true);
+            let colors = self.colors(ctx, kind);
             if kind != RowKind::Resting {
-                canvas.fill_rounded_rect(row, radius, fill);
+                canvas.fill_rounded_rect(row, radius, colors.0);
             }
             if current && ctx.state.contains(VisualState::FOCUSED) {
                 focus_ring(ctx.theme, row, radius, canvas);
             }
-            for (c, (column, &(x, w))) in self.columns.iter().zip(&spans).enumerate() {
-                let cell = Rect::new(bounds.x + x, row.y, w, row.height);
-                let text = cells.get(c).map_or("", String::as_str);
-                if cell.is_empty() || text.is_empty() {
-                    continue;
-                }
-                let mut clipped = canvas.with_clip(cell);
-                draw_aligned(
-                    &mut clipped,
-                    ctx.text,
-                    self.style,
-                    cell,
-                    (column.align, Align::Center),
-                    text,
-                    content,
-                );
+            if self.tiles.is_some() {
+                self.paint_tile(ctx, canvas, index, row, colors);
+            } else {
+                self.paint_cells(ctx, canvas, index, row, &spans, colors);
             }
         }
 
@@ -802,8 +1011,8 @@ impl<M: 'static> Widget<M> for Table<M> {
             let len = self.rows.len() as i64;
             let h = (i64::from(region.height) * fits as i64 / len).max(8) as i32;
             let travel = i64::from(region.height - h);
-            let top = if self.max_scroll(fits) > 0 {
-                (travel * scroll as i64 / self.max_scroll(fits) as i64) as i32
+            let top = if self.max_scroll(grid) > 0 {
+                (travel * scroll as i64 / self.max_scroll(grid) as i64) as i32
             } else {
                 0
             };
@@ -822,11 +1031,11 @@ impl<M: 'static> Widget<M> for Table<M> {
 
     fn on_event(&mut self, event: &Event<'_>, ctx: &mut EventCtx<'_, M>) -> Handled {
         let row_height = self.row_height(ctx.theme);
-        let fits = self.visible_rows(ctx.theme, ctx.bounds.height);
+        let grid = self.grid(ctx.theme, ctx.bounds);
 
         match event {
             Event::Input(InputEvent::PointerMoved { position }) => {
-                let row = self.row_at(ctx.bounds, row_height, *position);
+                let row = self.row_at(ctx.theme, ctx.bounds, *position);
                 if row == self.hovered {
                     return Handled::No;
                 }
@@ -834,7 +1043,7 @@ impl<M: 'static> Widget<M> for Table<M> {
                 Handled::Yes
             }
             Event::Input(InputEvent::PointerScroll { delta_y, .. }) => {
-                if self.max_scroll(fits) == 0 {
+                if self.max_scroll(grid) == 0 {
                     // Nothing to scroll: declined, so a viewport this table
                     // sits inside can have the wheel instead.
                     return Handled::No;
@@ -842,13 +1051,14 @@ impl<M: 'static> Widget<M> for Table<M> {
                 // Positive delta scrolls down the content — the convention the
                 // tree's own viewports follow. A delta smaller than a row
                 // still moves one, so a gentle wheel is never ignored.
-                let magnitude = ((delta_y.abs() as i32) / row_height).max(1) as usize;
+                let lines = ((delta_y.abs() as i32) / grid.height).max(1) as usize;
+                let magnitude = lines * grid.across;
                 let scroll = if *delta_y > 0.0 {
-                    self.scroll.saturating_add(magnitude)
+                    self.first(grid).saturating_add(magnitude)
                 } else {
-                    self.scroll.saturating_sub(magnitude)
+                    self.first(grid).saturating_sub(magnitude)
                 };
-                let scroll = scroll.min(self.max_scroll(fits));
+                let scroll = scroll.min(self.max_scroll(grid));
                 if scroll == self.scroll {
                     return Handled::Yes;
                 }
@@ -867,7 +1077,7 @@ impl<M: 'static> Widget<M> for Table<M> {
                     ..
                 }),
             ) => {
-                let Some(row) = self.row_at(ctx.bounds, row_height, *position) else {
+                let Some(row) = self.row_at(ctx.theme, ctx.bounds, *position) else {
                     if let Some(message) = self.header
                         && let Some(column) = self.header_at(ctx.bounds, row_height, *position)
                     {
@@ -895,13 +1105,13 @@ impl<M: 'static> Widget<M> for Table<M> {
                 if self.multi && how != Mark::Only {
                     // Marking is not half of a double-click.
                     self.clicks.forget();
-                    return self.select(Some(row), how, fits, ctx);
+                    return self.select(Some(row), how, grid, ctx);
                 }
                 let intent = self.clicks.classify(row, ctx.now_ms, self.single_click);
                 // Selection first, always — the second click of a pair finds
                 // the row selected and emits nothing, so a pair is one
                 // selection and one activation.
-                let handled = self.select(Some(row), Mark::Only, fits, ctx);
+                let handled = self.select(Some(row), Mark::Only, grid, ctx);
                 if intent == Intent::Activate {
                     self.activate(row, ctx);
                 }
@@ -914,7 +1124,7 @@ impl<M: 'static> Widget<M> for Table<M> {
                 ..
             }) if ctx.state.contains(VisualState::FOCUSED) => {
                 let last = self.rows.len().checked_sub(1);
-                let page = fits.max(1);
+                let page = grid.down.max(1) * grid.across;
                 let how = if modifiers.contains(Modifiers::SHIFT) {
                     Mark::Through
                 } else if adding(*modifiers) {
@@ -923,8 +1133,10 @@ impl<M: 'static> Widget<M> for Table<M> {
                     Mark::Only
                 };
                 let target = match code {
-                    KeyCode::ArrowDown => self.step(true),
-                    KeyCode::ArrowUp => self.step(false),
+                    KeyCode::ArrowDown => self.step(true, grid.across),
+                    KeyCode::ArrowUp => self.step(false, grid.across),
+                    KeyCode::ArrowRight if self.tiles.is_some() => self.step(true, 1),
+                    KeyCode::ArrowLeft if self.tiles.is_some() => self.step(false, 1),
                     KeyCode::Home => last.map(|_| 0),
                     KeyCode::End => last,
                     KeyCode::PageDown => {
@@ -940,7 +1152,7 @@ impl<M: 'static> Widget<M> for Table<M> {
                         };
                     }
                     KeyCode::Space if self.multi && adding(*modifiers) => {
-                        return self.select(self.selected, Mark::Toggle, fits, ctx);
+                        return self.select(self.selected, Mark::Toggle, grid, ctx);
                     }
                     KeyCode::A if self.multi && adding(*modifiers) => {
                         let current = self.selected.or(last.map(|_| 0));
@@ -953,7 +1165,7 @@ impl<M: 'static> Widget<M> for Table<M> {
                     }
                     _ => return Handled::No,
                 };
-                self.select(target, how, fits, ctx)
+                self.select(target, how, grid, ctx)
             }
             _ => Handled::No,
         }
@@ -1110,6 +1322,16 @@ mod tests {
         Table::new(columns(), |index| index).with_rows(rows(n))
     }
 
+    /// A table of plain rows with room for `down` of them.
+    fn rows_of(down: usize) -> Grid {
+        Grid {
+            across: 1,
+            down,
+            width: 100,
+            height: 20,
+        }
+    }
+
     // — the window —
 
     /// The window follows a keyboard selection in both directions, and only
@@ -1117,13 +1339,13 @@ mod tests {
     #[test]
     fn the_window_follows_the_selection_only_when_it_leaves() {
         let mut t = table(100);
-        t.ensure_visible(5, 10);
+        t.ensure_visible(5, rows_of(10));
         assert_eq!(t.scroll(), 0, "a selection inside the window moves nothing");
-        t.ensure_visible(10, 10);
+        t.ensure_visible(10, rows_of(10));
         assert_eq!(t.scroll(), 1, "one past the bottom scrolls by one");
-        t.ensure_visible(50, 10);
+        t.ensure_visible(50, rows_of(10));
         assert_eq!(t.scroll(), 41, "a jump lands the target on the last slot");
-        t.ensure_visible(3, 10);
+        t.ensure_visible(3, rows_of(10));
         assert_eq!(t.scroll(), 3, "leaving upward puts the target on top");
     }
 
@@ -1132,9 +1354,13 @@ mod tests {
     #[test]
     fn the_scroll_clamps_to_the_last_full_window() {
         let t = table(25);
-        assert_eq!(t.max_scroll(10), 15);
-        assert_eq!(t.max_scroll(30), 0, "a window bigger than the data");
-        assert_eq!(table(0).max_scroll(10), 0);
+        assert_eq!(t.max_scroll(rows_of(10)), 15);
+        assert_eq!(
+            t.max_scroll(rows_of(30)),
+            0,
+            "a window bigger than the data"
+        );
+        assert_eq!(table(0).max_scroll(rows_of(10)), 0);
 
         let mut t = table(25);
         t.set_scroll(999);
@@ -1149,7 +1375,7 @@ mod tests {
         let t = table(10_000);
         // Everything the paint path asks of the data is indexed, not scanned.
         assert_eq!(t.cell(9_999, 0), "Person 9999");
-        assert_eq!(t.max_scroll(9), 9_991);
+        assert_eq!(t.max_scroll(rows_of(9)), 9_991);
         assert_eq!(
             t.visible_rows(&theme::DARK, 400),
             (400 / t.row_height(&theme::DARK) - 1) as usize
@@ -1180,22 +1406,26 @@ mod tests {
         t.set_scroll(30);
         let bounds = Rect::new(10, 10, 300, 100);
         assert_eq!(
-            t.row_at(bounds, 20, Point::new(50, 15)),
+            t.row_at(&theme::DARK, bounds, Point::new(50, 15)),
             None,
             "the header is not a row"
         );
         assert_eq!(
-            t.row_at(bounds, 20, Point::new(50, 35)),
+            t.row_at(&theme::DARK, bounds, Point::new(50, 35)),
             Some(30),
             "the first slot is the scrolled-to row"
         );
-        assert_eq!(t.row_at(bounds, 20, Point::new(50, 95)), Some(33));
-        assert_eq!(t.row_at(bounds, 20, Point::new(400, 35)), None, "outside");
+        assert_eq!(t.row_at(&theme::DARK, bounds, Point::new(50, 95)), Some(33));
+        assert_eq!(
+            t.row_at(&theme::DARK, bounds, Point::new(400, 35)),
+            None,
+            "outside"
+        );
 
         let mut short = table(2).with_row_height(20);
         short.set_scroll(0);
         assert_eq!(
-            short.row_at(bounds, 20, Point::new(50, 75)),
+            short.row_at(&theme::DARK, bounds, Point::new(50, 75)),
             None,
             "below the last row is nobody's"
         );
@@ -1332,6 +1562,72 @@ mod tests {
         assert_eq!(plain.0.drain_messages().collect::<Vec<_>>(), [1, 3]);
     }
 
+    // — tiles —
+
+    /// Ten tiles, three a line with room for two lines: hits, keys and scroll
+    /// all count in lines, and the last short line can be got to and shown.
+    #[test]
+    fn tiles_are_the_same_rows_side_by_side() {
+        let mut t = table(10).with_row_height(20);
+        t.set_tiles(Some(Size::new(100, 80)));
+        let bounds = Rect::new(10, 10, 330, 190);
+        let at = |t: &Table<usize>, x, y| t.row_at(&theme::DARK, bounds, Point::new(x, y));
+        assert_eq!(at(&t, 15, 15), None, "the header");
+        assert_eq!(at(&t, 15, 35), Some(0));
+        assert_eq!(at(&t, 335, 35), Some(2), "the space left over is shared");
+        assert_eq!(at(&t, 15, 115), Some(3));
+
+        let grid = t.grid(&theme::DARK, bounds);
+        assert_eq!((grid.across, grid.down, t.max_scroll(grid)), (3, 2, 6));
+        t.set_scroll(99);
+        assert_eq!(
+            at(&t, 15, 115),
+            Some(9),
+            "the last line, and one tile in it"
+        );
+        assert_eq!(at(&t, 125, 115), None);
+        t.reveal(4, &theme::DARK, bounds);
+        assert_eq!(t.scroll(), 3);
+        t.reveal(7, &theme::DARK, bounds);
+        assert_eq!(t.scroll(), 3, "on screen already");
+
+        t.set_selected(Some(4));
+        assert_eq!((t.step(true, 3), t.step(false, 3)), (Some(7), Some(1)));
+        t.set_selected(Some(8));
+        assert_eq!(t.step(true, 3), Some(9), "nothing right below, but a line");
+        t.set_selected(Some(9));
+        assert_eq!(t.step(true, 3), None);
+        t.set_selected(Some(1));
+        assert_eq!(t.step(false, 3), None);
+    }
+
+    /// Icons and tiles paint at any size without going wrong, and an icon is
+    /// drawn in its role's colour.
+    #[test]
+    fn icons_are_painted_in_rows_and_in_tiles() {
+        for tiles in [None, Some(Size::new(90, 90)), Some(Size::new(0, 0))] {
+            for (width, height) in [(1, 1), (60, 45), (300, 200)] {
+                let size = Size::new(width, height);
+                let mut ui = crate::Ui::new(size, theme::DARK);
+                let root = ui.root();
+                let mut t = table(9).soft(Role::Base100).with_row_height(20);
+                t.set_icons([(&super::super::icons::TABLE, Role::Warning); 9]);
+                t.set_tiles(tiles);
+                ui.add(root, t, Rect::from_size(size)).unwrap();
+                let mut pixels = alloc::vec![0; (width * height) as usize];
+                let format = denise::PixelFormat::Xrgb8888;
+                let age = denise::BufferAge::Undefined;
+                let mut frame = denise::Frame::new(&mut pixels, size, width, format, age).unwrap();
+                ui.paint(&mut frame);
+                if width == 300 && tiles != Some(Size::new(0, 0)) {
+                    let wanted = theme::DARK.color(Role::Warning);
+                    let wanted = u32::from_be_bytes([0, wanted.r, wanted.g, wanted.b]);
+                    assert!(pixels.iter().any(|p| p & 0xff_ffff == wanted), "{tiles:?}");
+                }
+            }
+        }
+    }
+
     // — columns —
 
     /// Fixed columns get what they asked for; flex columns share the rest and
@@ -1427,12 +1723,16 @@ mod tests {
     #[test]
     fn stepping_stops_at_the_ends() {
         let mut t = table(3);
-        assert_eq!(t.step(true), Some(0), "first press lands on the near end");
+        assert_eq!(
+            t.step(true, 1),
+            Some(0),
+            "first press lands on the near end"
+        );
         t.set_selected(Some(2));
-        assert_eq!(t.step(true), None, "no wrap at the bottom");
+        assert_eq!(t.step(true, 1), None, "no wrap at the bottom");
         t.set_selected(Some(0));
-        assert_eq!(t.step(false), None, "no wrap at the top");
-        assert_eq!(table(0).step(true), None, "an empty table has no step");
+        assert_eq!(t.step(false, 1), None, "no wrap at the top");
+        assert_eq!(table(0).step(true, 1), None, "an empty table has no step");
     }
 
     /// An empty table is not a tab stop; an inert one with rows still is,
