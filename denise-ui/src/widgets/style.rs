@@ -153,43 +153,6 @@ pub(crate) fn draw_aligned(
     extent
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn alignment_offsets() {
-        assert_eq!(Align::Start.offset(100, 20), 0);
-        assert_eq!(Align::Center.offset(100, 20), 40);
-        assert_eq!(Align::End.offset(100, 20), 80);
-        // Content wider than its box overflows to the left of it, not off the
-        // right, which keeps the first characters readable.
-        assert_eq!(Align::Center.offset(20, 100), -40);
-    }
-
-    #[test]
-    fn every_state_keeps_the_pair_readable() {
-        for theme in Theme::BUILT_IN {
-            for role in [Role::Primary, Role::Secondary, Role::Accent, Role::Error] {
-                for state in [
-                    VisualState::NONE,
-                    VisualState::HOVERED,
-                    VisualState::PRESSED,
-                    VisualState::DISABLED,
-                ] {
-                    let (background, content) = interactive_pair(&theme, role, state);
-                    let ratio = denise::theme::contrast_x100(background, content);
-                    assert!(
-                        ratio >= AA_LARGE,
-                        "{} {role:?} {state:?} is {ratio} against a floor of {AA_LARGE}",
-                        theme.name
-                    );
-                }
-            }
-        }
-    }
-}
-
 /// How a row is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RowKind {
@@ -351,4 +314,41 @@ pub(crate) fn columns(row: Rect, pad: i32, leading: i32, trailing: i32) -> (Rect
         right
     };
     (leading_box, box_of(start, end), trailing_box)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alignment_offsets() {
+        assert_eq!(Align::Start.offset(100, 20), 0);
+        assert_eq!(Align::Center.offset(100, 20), 40);
+        assert_eq!(Align::End.offset(100, 20), 80);
+        // Content wider than its box overflows to the left of it, not off the
+        // right, which keeps the first characters readable.
+        assert_eq!(Align::Center.offset(20, 100), -40);
+    }
+
+    #[test]
+    fn every_state_keeps_the_pair_readable() {
+        for theme in Theme::BUILT_IN {
+            for role in [Role::Primary, Role::Secondary, Role::Accent, Role::Error] {
+                for state in [
+                    VisualState::NONE,
+                    VisualState::HOVERED,
+                    VisualState::PRESSED,
+                    VisualState::DISABLED,
+                ] {
+                    let (background, content) = interactive_pair(&theme, role, state);
+                    let ratio = denise::theme::contrast_x100(background, content);
+                    assert!(
+                        ratio >= AA_LARGE,
+                        "{} {role:?} {state:?} is {ratio} against a floor of {AA_LARGE}",
+                        theme.name
+                    );
+                }
+            }
+        }
+    }
 }
