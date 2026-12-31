@@ -511,41 +511,6 @@ pub fn expbuf(fd: BorrowedFd<'_>, buf_type: u32, index: u32, plane: u32) -> Resu
     Ok(exp.fd)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The layouts the ioctl numbers are derived from. Wrong sizes select
-    /// wrong kernel handlers, so these are load-bearing — per architecture.
-    #[test]
-    fn the_struct_sizes_match_the_kernel_abi() {
-        use core::mem::size_of;
-        assert_eq!(size_of::<Capability>(), 104);
-        assert_eq!(size_of::<FmtDesc>(), 64);
-        assert_eq!(size_of::<PixFormatMplane>(), 192);
-        assert_eq!(size_of::<Format>(), 204 + size_of::<usize>() - 4);
-        assert_eq!(size_of::<RequestBuffers>(), 20);
-        assert_eq!(size_of::<ExportBuffer>(), 64);
-        assert_eq!(size_of::<Timecode>(), 16);
-        #[cfg(target_pointer_width = "64")]
-        {
-            assert_eq!(size_of::<Plane>(), 64);
-            assert_eq!(size_of::<Buffer>(), 88);
-        }
-        #[cfg(target_pointer_width = "32")]
-        {
-            assert_eq!(size_of::<Plane>(), 60);
-            assert_eq!(size_of::<Buffer>(), 68);
-        }
-    }
-
-    #[test]
-    fn fourccs_spell_correctly() {
-        assert_eq!(PIX_FMT_H264, 0x3436_3248); // 'H''2''6''4' little-endian
-        assert_eq!(PIX_FMT_NV12, 0x3231_564E);
-    }
-}
-
 // ------------------------------------------------------------------- events
 
 /// `V4L2_EVENT_EOS`.
@@ -610,5 +575,40 @@ pub fn dqevent(fd: BorrowedFd<'_>) -> Result<Option<Event>, Errno> {
         Ok(()) => Ok(Some(event)),
         Err(Errno::NOENT) => Ok(None),
         Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The layouts the ioctl numbers are derived from. Wrong sizes select
+    /// wrong kernel handlers, so these are load-bearing — per architecture.
+    #[test]
+    fn the_struct_sizes_match_the_kernel_abi() {
+        use core::mem::size_of;
+        assert_eq!(size_of::<Capability>(), 104);
+        assert_eq!(size_of::<FmtDesc>(), 64);
+        assert_eq!(size_of::<PixFormatMplane>(), 192);
+        assert_eq!(size_of::<Format>(), 204 + size_of::<usize>() - 4);
+        assert_eq!(size_of::<RequestBuffers>(), 20);
+        assert_eq!(size_of::<ExportBuffer>(), 64);
+        assert_eq!(size_of::<Timecode>(), 16);
+        #[cfg(target_pointer_width = "64")]
+        {
+            assert_eq!(size_of::<Plane>(), 64);
+            assert_eq!(size_of::<Buffer>(), 88);
+        }
+        #[cfg(target_pointer_width = "32")]
+        {
+            assert_eq!(size_of::<Plane>(), 60);
+            assert_eq!(size_of::<Buffer>(), 68);
+        }
+    }
+
+    #[test]
+    fn fourccs_spell_correctly() {
+        assert_eq!(PIX_FMT_H264, 0x3436_3248); // 'H''2''6''4' little-endian
+        assert_eq!(PIX_FMT_NV12, 0x3231_564E);
     }
 }
