@@ -335,6 +335,12 @@ mod linux {
         }
     }
 
+    impl AsFd for Node {
+        fn as_fd(&self) -> BorrowedFd<'_> {
+            self.fd.as_fd()
+        }
+    }
+
     impl AsRawFd for Node {
         fn as_raw_fd(&self) -> RawFd {
             self.fd.as_raw_fd()

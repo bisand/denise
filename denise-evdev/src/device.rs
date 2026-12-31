@@ -5,6 +5,7 @@ use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::inotify;
 use rustix::io::Errno;
 
@@ -286,6 +287,32 @@ impl InputBackend {
         fds
     }
 
+    /// Sleeps until a device has something to say, one is plugged in or taken
+    /// out, or `timeout` runs out. `None` waits for as long as that takes.
+    ///
+    /// For a loop with nothing else to wait on: it needs no descriptors, and so
+    /// no `unsafe` to borrow them and no list to keep up to date. One that also
+    /// waits on the display or a socket wants [`raw_fds`](Self::raw_fds).
+    ///
+    /// Read with [`poll`](InputSource::poll) afterwards, however this returned.
+    /// A signal ends the wait early and is not an error, so that a loop can
+    /// look at whatever its handler set.
+    pub fn wait(&self, timeout: Option<Duration>) -> std::io::Result<()> {
+        // A wait too long for the kernel's clock is as good as no limit.
+        let timeout = timeout.and_then(|t| Timespec::try_from(t).ok());
+        let mut fds: Vec<PollFd<'_>> = self
+            .devices
+            .iter()
+            .map(|device| device.node.as_fd())
+            .chain(self.watch.as_ref().map(AsFd::as_fd))
+            .map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN))
+            .collect();
+        match poll(&mut fds, timeout.as_ref()) {
+            Ok(_) | Err(Errno::INTR) => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     /// Tells every device the surface changed size.
     pub fn resize(&mut self, size: Size) {
         self.surface = size;
@@ -450,5 +477,35 @@ fn classify(node: &Node) -> Capabilities {
         // Letter keys, not any key at all: a power button and a lid switch both
         // report EV_KEY and neither is a keyboard. KEY_A is 30, KEY_Z is 44.
         keyboard: has_key(30) && has_key(44),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    /// A wait lasts as long as it was told to with nothing to read, and no
+    /// longer than it takes for something to arrive.
+    #[test]
+    fn a_wait_ends_with_its_time_or_with_something_to_read() {
+        let (reader, writer) = rustix::pipe::pipe().unwrap();
+        let backend = InputBackend {
+            devices: Vec::new(),
+            pointer: Point::ZERO,
+            scratch: Vec::new(),
+            last_event_age: None,
+            surface: Size::new(10, 10),
+            // Any descriptor will do for the one that says a device came.
+            watch: Some(reader),
+            changed: false,
+        };
+        let started = Instant::now();
+        backend.wait(Some(Duration::from_millis(50))).unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(50));
+
+        rustix::io::write(&writer, b"x").unwrap();
+        // With no limit at all: this returns, or the test never does.
+        backend.wait(None).unwrap();
     }
 }
