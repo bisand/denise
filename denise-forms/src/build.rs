@@ -1586,6 +1586,9 @@ impl<M: Clone + 'static, W: Wiring<M>> Builder<'_, M, W> {
                 if let Some(h) = self.handler(node, "on-activate", Payload::Index)? {
                     widget = widget.on_activate(self.on_index(node, "on-activate", h)?);
                 }
+                if let Some(h) = self.handler(node, "on-header", Payload::Index)? {
+                    widget = widget.on_header(self.on_index(node, "on-header", h)?);
+                }
                 self.ui.add(parent, widget, rect)
             }
             "timeline" => {

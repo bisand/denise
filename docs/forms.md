@@ -877,6 +877,7 @@ folds would be unusable.
 | `selected` | integer | — | |
 | `on-select` | message (index) | — | |
 | `on-activate` | message (index) | — | |
+| `on-header` | message (index) | — | The column whose title was pressed. |
 | `activate-on-click` | bool | `#false` | |
 | `row-height` | integer | theme's `size_field` | |
 | `role` | [role](#roles) | `primary` | |
