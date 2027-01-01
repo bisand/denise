@@ -13,7 +13,9 @@
 #[cfg(all(unix, not(target_os = "macos")))]
 mod files;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -23,10 +25,13 @@ use denise::{
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
-use winit::event::{MouseButton, MouseScrollDelta, StartCause, TouchPhase, WindowEvent};
+use winit::event::{
+    ButtonSource, MouseButton, MouseScrollDelta, PointerKind, PointerSource, StartCause,
+    WindowEvent,
+};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::ModifiersState;
-use winit::window::{Window, WindowId};
+use winit::window::{Window, WindowAttributes, WindowId};
 
 #[cfg(feature = "gpu")]
 use crate::GpuSurface;
@@ -70,7 +75,7 @@ impl Backend {
         }
     }
 
-    fn window(&self) -> &Arc<Window> {
+    fn window(&self) -> &Arc<dyn Window> {
         match self {
             Backend::Software(s) => s.window(),
             #[cfg(feature = "gpu")]
@@ -104,13 +109,16 @@ impl Backend {
 }
 
 struct WindowState {
-    window: Arc<Window>,
+    window: Arc<dyn Window>,
     surface: Backend,
     app: Box<dyn DeniseApp>,
     damage: DamageTracker,
     events: Vec<InputEvent>,
     modifiers: ModifiersState,
     cursor: Point,
+    /// The fingers on it. One that leaves without having been lifted was taken
+    /// over by the system, and what it was doing is not done.
+    fingers: Vec<usize>,
     /// When the next frame is due, or `None` to wait for input.
     next_frame: Option<Instant>,
     /// The window this one was opened from, and `None` for the main window or a
@@ -145,7 +153,8 @@ pub(crate) struct Runner {
     /// queued with the window that made it — which is the window that will own the
     /// result — and honoured in `about_to_wait`, a few microseconds later.
     pending: Vec<(WindowId, WindowRequest)>,
-    pub(crate) error: Option<Error>,
+    /// Shared with [`run_with`](crate::run_with): the loop keeps the runner.
+    pub(crate) error: Rc<RefCell<Option<Error>>>,
     /// Handed to every application as its window opens.
     waker: Waker,
     /// From the first window on that drags files, and `None` where that is not
@@ -163,14 +172,14 @@ impl Runner {
             windows: HashMap::new(),
             main: None,
             pending: Vec::new(),
-            error: None,
+            error: Rc::default(),
             #[cfg(all(unix, not(target_os = "macos")))]
             files: None,
         }
     }
 
-    fn fail(&mut self, event_loop: &ActiveEventLoop, err: Error) {
-        self.error = Some(err);
+    fn fail(&mut self, event_loop: &dyn ActiveEventLoop, err: Error) {
+        *self.error.borrow_mut() = Some(err);
         event_loop.exit();
     }
 
@@ -184,13 +193,13 @@ impl Runner {
     /// academic — a settings form opens on whichever display its owner is on.
     fn spawn(
         &mut self,
-        event_loop: &ActiveEventLoop,
+        event_loop: &dyn ActiveEventLoop,
         config: &WindowConfig,
         build: Build,
         owned_by: Option<WindowId>,
         modality: Modality,
     ) -> Result<WindowId, Error> {
-        let mut attrs = Window::default_attributes()
+        let mut attrs = WindowAttributes::default()
             .with_title(config.title.clone())
             .with_resizable(config.resizable);
 
@@ -205,15 +214,16 @@ impl Runner {
                     .primary_monitor()
                     .or_else(|| event_loop.available_monitors().next())
             })
-            .flatten();
+            .flatten()
+            .and_then(|monitor| monitor.current_video_mode())
+            .map(|mode| mode.size());
         attrs = match monitor {
-            Some(m) => {
-                let s = m.size();
-                attrs.with_inner_size(PhysicalSize::new(s.width, s.height))
-            }
+            Some(m) => attrs.with_surface_size(m),
             // Logical, so the window covers the same apparent area whatever the
             // display's DPI. What comes back is physical and may be larger.
-            None => attrs.with_inner_size(LogicalSize::new(config.size.width, config.size.height)),
+            None => {
+                attrs.with_surface_size(LogicalSize::new(config.size.width, config.size.height))
+            }
         };
 
         // Where it was last time, when that is somewhere the user can still
@@ -236,13 +246,16 @@ impl Runner {
             target_os = "openbsd"
         ))]
         if let Some(app_id) = &config.app_id {
-            // One setting behind both: winit keeps a single name, which Wayland
-            // sends as the app_id and X11 writes into WM_CLASS as both halves.
-            attrs = winit::platform::wayland::WindowAttributesExtWayland::with_name(
-                attrs,
-                app_id.clone(),
-                app_id.clone(),
-            );
+            // One setting behind both: Wayland has it as the app_id, and X11 as
+            // both halves of WM_CLASS.
+            use winit::platform::wayland::{ActiveEventLoopExtWayland, WindowAttributesWayland};
+            use winit::platform::x11::WindowAttributesX11;
+            let (general, instance) = (app_id.clone(), app_id.clone());
+            attrs = attrs.with_platform_attributes(if event_loop.is_wayland() {
+                Box::new(WindowAttributesWayland::default().with_name(general, instance))
+            } else {
+                Box::new(WindowAttributesX11::default().with_name(general, instance))
+            });
         }
 
         // The owner relationship is a creation-time fact on Windows, so it has to
@@ -251,10 +264,10 @@ impl Runner {
         if modality != Modality::Independent
             && let Some(owner_state) = owned_by.and_then(|id| self.windows.get(&id))
         {
-            attrs = owner::own(attrs, &owner_state.window);
+            attrs = owner::own(attrs, &*owner_state.window);
         }
 
-        let window = Arc::new(event_loop.create_window(attrs)?);
+        let window: Arc<dyn Window> = Arc::from(event_loop.create_window(attrs)?);
 
         // And again, because the two ways of saying where a window goes do not
         // mean the same thing on macOS: the attribute places the *content*
@@ -267,7 +280,7 @@ impl Runner {
         // Not while maximised: the window manager has the frame then, and the
         // remembered corner is where the window goes when it is let go of.
         if let Some(at) = place_at.filter(|_| !config.maximized) {
-            window.set_outer_position(PhysicalPosition::new(at.x, at.y));
+            window.set_outer_position(PhysicalPosition::new(at.x, at.y).into());
         }
         let surface = match config.present {
             Present::Software => Backend::Software(Box::new(PlatformSurface::new(window.clone())?)),
@@ -304,9 +317,9 @@ impl Runner {
         if modality != Modality::Independent
             && let Some(owner_state) = owned_by.and_then(|id| self.windows.get(&id))
         {
-            owner::adopt(&owner_state.window, &window);
+            owner::adopt(&*owner_state.window, &*window);
             if modality == Modality::Modal {
-                owner::set_enabled(&owner_state.window, false);
+                owner::set_enabled(&*owner_state.window, false);
             }
         }
 
@@ -335,6 +348,7 @@ impl Runner {
                 events: Vec::new(),
                 modifiers: ModifiersState::empty(),
                 cursor: Point::ZERO,
+                fingers: Vec::new(),
                 next_frame: Some(Instant::now()),
                 owner: owned_by.filter(|_| modality != Modality::Independent),
                 modality,
@@ -377,7 +391,7 @@ impl Runner {
                 continue;
             }
             if let Some(owner_state) = self.windows.get(&owner_id) {
-                owner::set_enabled(&owner_state.window, true);
+                owner::set_enabled(&*owner_state.window, true);
                 owner_state.window.focus_window();
             }
         }
@@ -447,7 +461,7 @@ impl Runner {
         self.report_place(id);
     }
 
-    fn draw(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
+    fn draw(&mut self, event_loop: &dyn ActiveEventLoop, id: WindowId) {
         match self.draw_frame(id) {
             // A zero-sized or minimised window has nothing to draw; not an error.
             Ok(_) => {}
@@ -613,7 +627,7 @@ impl Runner {
     /// A request whose owner has closed in the meantime is dropped: the form it
     /// belonged to is gone, and a modal with nothing to be modal to is a window
     /// nobody can explain.
-    fn open_pending(&mut self, event_loop: &ActiveEventLoop) {
+    fn open_pending(&mut self, event_loop: &dyn ActiveEventLoop) {
         for (opener, request) in std::mem::take(&mut self.pending) {
             if !self.windows.contains_key(&opener) {
                 continue;
@@ -631,7 +645,7 @@ impl Runner {
 }
 
 impl ApplicationHandler for Runner {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+    fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
         if self.main.is_some() {
             return;
         }
@@ -647,7 +661,7 @@ impl ApplicationHandler for Runner {
 
     /// A [`Waker`]'s message: every window is due a frame now, as it would be
     /// for input.
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, (): ()) {
+    fn proxy_wake_up(&mut self, _event_loop: &dyn ActiveEventLoop) {
         #[cfg(all(unix, not(target_os = "macos")))]
         self.hear_files();
         let now = Instant::now();
@@ -656,7 +670,7 @@ impl ApplicationHandler for Runner {
         }
     }
 
-    fn new_events(&mut self, _event_loop: &ActiveEventLoop, _cause: StartCause) {
+    fn new_events(&mut self, _event_loop: &dyn ActiveEventLoop, _cause: StartCause) {
         // Deliberately not keyed on `StartCause::ResumeTimeReached`. macOS cancels
         // the wait constantly for reasons of its own, and a loop that only draws on
         // a clean timeout never draws at all there. Compare against the deadline
@@ -669,7 +683,7 @@ impl ApplicationHandler for Runner {
         }
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, event_loop: &dyn ActiveEventLoop, id: WindowId, event: WindowEvent) {
         if !self.windows.contains_key(&id) {
             return;
         }
@@ -677,12 +691,12 @@ impl ApplicationHandler for Runner {
         match event {
             WindowEvent::RedrawRequested => return self.draw(event_loop, id),
 
-            WindowEvent::Resized(size) => return self.on_resize(id, size),
+            WindowEvent::SurfaceResized(size) => return self.on_resize(id, size),
 
             WindowEvent::Moved(_) => return self.report_place(id),
 
             WindowEvent::ScaleFactorChanged { .. } => {
-                let size = self.windows.get(&id).map(|s| s.window.inner_size());
+                let size = self.windows.get(&id).map(|s| s.window.surface_size());
                 if let Some(size) = size {
                     self.on_resize(id, size);
                 }
@@ -705,7 +719,7 @@ impl ApplicationHandler for Runner {
             let raise = matches!(
                 event,
                 WindowEvent::CloseRequested
-                    | WindowEvent::MouseInput {
+                    | WindowEvent::PointerButton {
                         state: winit::event::ElementState::Pressed,
                         ..
                     }
@@ -743,7 +757,9 @@ impl ApplicationHandler for Runner {
                 return;
             }
 
-            WindowEvent::CursorMoved { position, .. } => {
+            WindowEvent::PointerMoved { position, .. }
+            | WindowEvent::PointerEntered { position, .. }
+            | WindowEvent::PointerButton { position, .. } => {
                 if let Some(state) = self.windows.get_mut(&id) {
                     state.cursor = Point::new(position.x as i32, position.y as i32);
                 }
@@ -760,22 +776,77 @@ impl ApplicationHandler for Runner {
         let surface = &mut state.surface;
 
         match event {
-            WindowEvent::CursorMoved { .. } => {
+            WindowEvent::PointerMoved {
+                source: PointerSource::Touch { finger_id, .. },
+                ..
+            } => surface.push_event(InputEvent::TouchMoved {
+                id: finger_id.into_raw() as u64,
+                position: cursor,
+            }),
+
+            // A finger that arrives is pressed as well, and that says it.
+            WindowEvent::PointerEntered {
+                kind: PointerKind::Touch(_),
+                ..
+            } => {}
+
+            WindowEvent::PointerLeft {
+                kind: PointerKind::Touch(finger),
+                ..
+            } => {
+                let finger = finger.into_raw();
+                if let Some(at) = state.fingers.iter().position(|&down| down == finger) {
+                    state.fingers.swap_remove(at);
+                    surface.push_event(InputEvent::TouchUp {
+                        id: finger as u64,
+                        position: cursor,
+                        cancelled: true,
+                    });
+                }
+            }
+
+            WindowEvent::PointerButton {
+                state: pressed,
+                button: ButtonSource::Touch { finger_id, .. },
+                ..
+            } => {
+                let finger = finger_id.into_raw();
+                state.fingers.retain(|&down| down != finger);
+                surface.push_event(if pressed.is_pressed() {
+                    state.fingers.push(finger);
+                    InputEvent::TouchDown {
+                        id: finger as u64,
+                        position: cursor,
+                    }
+                } else {
+                    InputEvent::TouchUp {
+                        id: finger as u64,
+                        position: cursor,
+                        cancelled: false,
+                    }
+                });
+            }
+
+            WindowEvent::PointerMoved { .. } | WindowEvent::PointerEntered { .. } => {
                 surface.push_event(InputEvent::PointerMoved { position: cursor });
             }
 
-            WindowEvent::CursorLeft { .. } => surface.push_event(InputEvent::PointerLeft),
+            WindowEvent::PointerLeft { .. } => surface.push_event(InputEvent::PointerLeft),
 
-            WindowEvent::MouseInput { state, button, .. } => {
-                surface.push_event(InputEvent::PointerButton {
-                    button: match button {
-                        MouseButton::Left => PointerButton::Left,
-                        MouseButton::Right => PointerButton::Right,
-                        MouseButton::Middle => PointerButton::Middle,
-                        MouseButton::Back => PointerButton::Other(3),
-                        MouseButton::Forward => PointerButton::Other(4),
-                        MouseButton::Other(n) => PointerButton::Other(n),
+            WindowEvent::PointerButton { state, button, .. } => {
+                let button = match button {
+                    ButtonSource::Unknown(n) => PointerButton::Other(n),
+                    // A pen's tip is the left one.
+                    button => match button.mouse_button() {
+                        Some(MouseButton::Left) => PointerButton::Left,
+                        Some(MouseButton::Right) => PointerButton::Right,
+                        Some(MouseButton::Middle) => PointerButton::Middle,
+                        Some(other) => PointerButton::Other(other as u16),
+                        None => return,
                     },
+                };
+                surface.push_event(InputEvent::PointerButton {
+                    button,
                     state: element_state(state),
                     position: cursor,
                     modifiers,
@@ -786,6 +857,7 @@ impl ApplicationHandler for Runner {
                 let (dx, dy) = match delta {
                     MouseScrollDelta::LineDelta(x, y) => (x * LINE_HEIGHT_PX, y * LINE_HEIGHT_PX),
                     MouseScrollDelta::PixelDelta(p) => (p.x as f32, p.y as f32),
+                    _ => return,
                 };
                 surface.push_event(InputEvent::PointerScroll {
                     // winit reports the *gesture* — positive is up and right —
@@ -819,25 +891,6 @@ impl ApplicationHandler for Runner {
                 }
             }
 
-            WindowEvent::Touch(touch) => {
-                let position = Point::new(touch.location.x as i32, touch.location.y as i32);
-                let id = touch.id;
-                surface.push_event(match touch.phase {
-                    TouchPhase::Started => InputEvent::TouchDown { id, position },
-                    TouchPhase::Moved => InputEvent::TouchMoved { id, position },
-                    TouchPhase::Ended => InputEvent::TouchUp {
-                        id,
-                        position,
-                        cancelled: false,
-                    },
-                    TouchPhase::Cancelled => InputEvent::TouchUp {
-                        id,
-                        position,
-                        cancelled: true,
-                    },
-                });
-            }
-
             _ => {}
         }
 
@@ -848,8 +901,8 @@ impl ApplicationHandler for Runner {
         state.next_frame = Some(Instant::now());
     }
 
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        if self.error.is_some() {
+    fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
+        if self.error.borrow().is_some() {
             return;
         }
         self.open_pending(event_loop);
@@ -878,18 +931,18 @@ impl ApplicationHandler for Runner {
             None => ControlFlow::Wait,
         });
     }
+}
 
+impl Drop for Runner {
     /// The run is over, whoever ended it.
     ///
     /// Most ways out come through this runner first — a close, `exit_requested`,
     /// an error — but not all of them. On macOS the application menu's Quit, the
-    /// Dock's and a logout all send `terminate:`, which winit answers by calling
-    /// this from `applicationWillTerminate:`, and AppKit ends the process as soon
-    /// as it returns: no close request, no frame, and `run_app` never returns to
-    /// drop anything. So this is where every application still open is told,
-    /// and the windows are left standing for whatever drops them, if anything
-    /// does.
-    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+    /// Dock's and a logout all send `terminate:`, which winit answers by dropping
+    /// its handler, and AppKit ends the process as soon as that is done: no close
+    /// request, no frame, and `run_app` never returns. So this is where every
+    /// application still open is told.
+    fn drop(&mut self) {
         let links: Vec<Link> = self.links().collect();
         for id in exiting_order(&links, self.main) {
             if let Some(state) = self.windows.get_mut(&id) {
@@ -967,11 +1020,16 @@ fn exiting_order(links: &[Link], main: Option<WindowId>) -> Vec<WindowId> {
 }
 
 /// Every plugged-in display's extent, in the desktop's physical pixels.
-fn monitor_bounds(event_loop: &ActiveEventLoop) -> impl Iterator<Item = Rect> {
-    event_loop.available_monitors().map(|monitor| {
-        let origin = monitor.position();
-        let size = monitor.size();
-        Rect::new(origin.x, origin.y, size.width as i32, size.height as i32)
+fn monitor_bounds(event_loop: &dyn ActiveEventLoop) -> impl Iterator<Item = Rect> {
+    event_loop.available_monitors().filter_map(|monitor| {
+        let origin = monitor.position()?;
+        let size = monitor.current_video_mode()?.size();
+        Some(Rect::new(
+            origin.x,
+            origin.y,
+            size.width as i32,
+            size.height as i32,
+        ))
     })
 }
 
@@ -995,8 +1053,8 @@ fn reachable(monitors: impl IntoIterator<Item = Rect>, at: Point) -> bool {
 mod tests {
     use super::*;
 
-    fn id(raw: u64) -> WindowId {
-        WindowId::from(raw)
+    fn id(raw: usize) -> WindowId {
+        WindowId::from_raw(raw)
     }
 
     /// The example's shape: a main window, a modeless settings form, a modal over

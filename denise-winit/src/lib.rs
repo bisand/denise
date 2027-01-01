@@ -77,7 +77,7 @@ pub enum Error {
     EventLoop(winit::error::EventLoopError),
 
     /// The window could not be created.
-    Window(winit::error::OsError),
+    Window(winit::error::CreateWindowError),
 
     /// softbuffer could not bind to the window or present.
     ///
@@ -129,8 +129,8 @@ impl From<winit::error::EventLoopError> for Error {
     }
 }
 
-impl From<winit::error::OsError> for Error {
-    fn from(err: winit::error::OsError) -> Self {
+impl From<winit::error::CreateWindowError> for Error {
+    fn from(err: winit::error::CreateWindowError) -> Self {
         Self::Window(err)
     }
 }
@@ -615,14 +615,13 @@ where
     A: DeniseApp + 'static,
     B: FnOnce(Size, f32) -> A + 'static,
 {
-    let event_loop = EventLoop::with_user_event().build()?;
+    let event_loop = EventLoop::new()?;
     let waker = Waker(event_loop.create_proxy());
-    let mut runner = Runner::new(config, boxed(build), waker);
-    event_loop.run_app(&mut runner)?;
-    match runner.error {
-        Some(err) => Err(err),
-        None => Ok(()),
-    }
+    let runner = Runner::new(config, boxed(build), waker);
+    let error = runner.error.clone();
+    event_loop.run_app(Box::new(runner))?;
+    let error = error.borrow_mut().take();
+    error.map_or(Ok(()), Err)
 }
 
 /// How a secondary window relates to the one that opened it.
@@ -722,17 +721,15 @@ type Build = Box<dyn FnOnce(Size, f32) -> Box<dyn DeniseApp>>;
 ///
 /// An application's [`update`](DeniseApp::update) then runs with whatever
 /// input there is, possibly none, and can take up what the waking thread left
-/// for it. Waking a loop that is already awake costs a message; waking one that
+/// for it. Waking a loop that is already awake costs nothing much; waking one that
 /// has finished does nothing. See [`DeniseApp::set_waker`].
 #[derive(Clone, Debug)]
-pub struct Waker(EventLoopProxy<()>);
+pub struct Waker(EventLoopProxy);
 
 impl Waker {
     /// Asks for a frame in every window.
     pub fn wake(&self) {
-        // The only failure is a loop that has already ended, which has nothing
-        // left to draw.
-        let _ = self.0.send_event(());
+        self.0.wake_up();
     }
 }
 

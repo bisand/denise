@@ -156,7 +156,7 @@ impl Tell {
 
 impl Files {
     /// `None` where there is no Wayland, or one from before 2016.
-    pub(super) fn new(event_loop: &ActiveEventLoop, waker: Waker) -> Option<Self> {
+    pub(super) fn new(event_loop: &dyn ActiveEventLoop, waker: Waker) -> Option<Self> {
         let display = event_loop.owned_display_handle();
         let RawDisplayHandle::Wayland(raw) = display.display_handle().ok()?.as_raw() else {
             return None;
@@ -214,7 +214,7 @@ impl Files {
         })
     }
 
-    fn start(&mut self, id: WindowId, window: &Window, drag: Drag) -> Option<()> {
+    fn start(&mut self, id: WindowId, window: &dyn Window, drag: Drag) -> Option<()> {
         let surface = surface_of(window)?;
         let (serial, device, _) = self.press.take().filter(|p| p.2 == surface as usize)?;
         // SAFETY: winit's window has this surface until it is dropped, and the
@@ -308,7 +308,7 @@ impl Files {
             Said::Enter(serial, surface, offer, offered) => {
                 self.leave(runner);
                 let windows = runner.windows.iter();
-                let mut ids = windows.map(|(id, state)| (*id, surface_of(&state.window)));
+                let mut ids = windows.map(|(id, state)| (*id, surface_of(&*state.window)));
                 let window = ids.find(|(_, s)| s.is_some_and(|s| s as usize == surface));
                 let window = window.map(|(id, _)| id);
                 if self.ours.as_ref().is_some_and(|o| Some(o.window) == window) {
@@ -478,7 +478,7 @@ impl Runner {
         if let Some(drag) = wanted
             && let Some(state) = self.windows.get(&id)
         {
-            files.start(id, &state.window, drag);
+            files.start(id, &*state.window, drag);
         }
         // What is under the pointer may have moved, and not the pointer.
         if files.over.as_ref().is_some_and(|o| o.window == Some(id)) {
@@ -489,7 +489,7 @@ impl Runner {
 }
 
 /// The window's `wl_surface`.
-fn surface_of(window: &Window) -> Option<*mut std::ffi::c_void> {
+fn surface_of(window: &dyn Window) -> Option<*mut std::ffi::c_void> {
     match window.window_handle().ok()?.as_raw() {
         RawWindowHandle::Wayland(handle) => Some(handle.surface.as_ptr()),
         _ => None,

@@ -23,8 +23,8 @@ use crate::Error;
 /// That extra blit is a development-backend cost and nothing else. On DRM and fbdev
 /// the buffer the application draws into *is* the scanout buffer.
 pub struct WinitSurface {
-    window: Arc<Window>,
-    softbuffer: softbuffer::Surface<Arc<Window>, Arc<Window>>,
+    window: Arc<dyn Window>,
+    softbuffer: softbuffer::Surface<Arc<dyn Window>, Arc<dyn Window>>,
     /// Persistent CPU-side surface. Tightly packed, so stride == width.
     shadow: Vec<u32>,
     size: Size,
@@ -40,11 +40,11 @@ pub struct WinitSurface {
 
 impl WinitSurface {
     /// Binds a surface to an existing window.
-    pub fn new(window: Arc<Window>) -> Result<Self, Error> {
+    pub fn new(window: Arc<dyn Window>) -> Result<Self, Error> {
         let context = softbuffer::Context::new(window.clone())?;
         let softbuffer = softbuffer::Surface::new(&context, window.clone())?;
 
-        let inner = window.inner_size();
+        let inner = window.surface_size();
         let size = Size::new(inner.width, inner.height);
 
         let mut this = Self {
@@ -64,7 +64,7 @@ impl WinitSurface {
     }
 
     /// The window this surface draws to.
-    pub fn window(&self) -> &Arc<Window> {
+    pub fn window(&self) -> &Arc<dyn Window> {
         &self.window
     }
 

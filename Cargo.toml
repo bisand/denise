@@ -106,7 +106,7 @@ objc2-quartz-core = { version = "0.3", default-features = false, features = ["st
 windows = "0.62"
 windows-core = "0.62"
 wayland-client = { version = "0.31", features = ["system"] }
-winit = "0.30"
+winit = "=0.31.0-beta.5"
 wgpu = "30"
 pollster = "1.0"
 softbuffer = "0.4"
