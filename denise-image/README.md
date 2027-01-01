@@ -33,6 +33,9 @@ formats it actually ships — measured on a minimal ARM64 release binary,
 | PNG, incl. APNG first frame | [`png`](https://crates.io/crates/png) | `png` | 115 KB |
 | JPEG | [`zune-jpeg`](https://crates.io/crates/zune-jpeg) | `jpeg` | 154 KB |
 
+A JPEG from a camera held on its side is turned the way its Exif data says it was
+seen.
+
 All three defaults together add about 330 KB. All pure Rust — the same
 decoders the `image` crate uses internally, without the umbrella.
 
