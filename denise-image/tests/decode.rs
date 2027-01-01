@@ -265,6 +265,65 @@ fn the_jpeg_fixture_decodes_to_its_two_halves() {
     );
 }
 
+/// The fixture, red on the left and blue on the right, with Exif data that says
+/// which way up the camera was, of which there are `length` bytes.
+#[cfg(feature = "jpeg")]
+fn held(way: u8, big: bool, length: usize) -> Vec<u8> {
+    let exif: &[u8] = if big {
+        &[
+            b'M', b'M', 0, 42, 0, 0, 0, 8, 0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, way, 0, 0,
+        ]
+    } else {
+        &[
+            b'I', b'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, way, 0, 0, 0,
+        ]
+    };
+    let exif = &exif[..length];
+    // Without its own, which ends here.
+    let jpeg = &include_bytes!("fixtures/two-halves.jpg")[0x62..];
+    let mut bytes = vec![0xFF, 0xD8];
+    bytes.extend([0xFF, 0xE1, 0, 8 + exif.len() as u8]);
+    bytes.extend(b"Exif\0\0");
+    bytes.extend(exif);
+    bytes.extend(jpeg);
+    bytes
+}
+
+#[cfg(feature = "jpeg")]
+#[test]
+fn a_jpeg_from_a_camera_on_its_side_comes_out_as_it_was_seen() {
+    // Where the red half, stored on the left, is to be seen.
+    for (way, turned, red) in [
+        (1, false, (4, 12)),
+        (2, false, (28, 12)),
+        (3, false, (28, 12)),
+        (4, false, (4, 12)),
+        (5, true, (12, 4)),
+        (6, true, (12, 4)),
+        (7, true, (12, 28)),
+        (8, true, (12, 28)),
+        // Not a way up at all, and so taken as it is.
+        (9, false, (4, 12)),
+    ] {
+        for big in [true, false] {
+            let picture = decode(&held(way, big, 22)).expect("decode");
+            let size = if turned {
+                Size::new(24, 32)
+            } else {
+                Size::new(32, 24)
+            };
+            assert_eq!(picture.size(), size, "{way}");
+            let [_, r, _, b] = picture.pixels()[red.1 * size.width as usize + red.0].to_be_bytes();
+            assert!(r > b, "{way}: red is not at {red:?}");
+        }
+    }
+    for length in 0..22 {
+        let cut = decode(&held(6, true, length)).expect("only the Exif data is cut");
+        let turned = length >= 20;
+        assert_eq!(cut.size().width, if turned { 24 } else { 32 }, "{length}");
+    }
+}
+
 // — the front door —
 
 #[test]

@@ -281,6 +281,9 @@ pub fn decode_png(bytes: &[u8]) -> Result<Picture, DecodeError> {
 }
 
 /// Decodes a JPEG. Greyscale and CMYK files come out as the colour they show.
+///
+/// A camera held on its side stores the picture on its side and says so in its
+/// Exif data. It comes out as it was seen, with the size that goes with that.
 #[cfg(feature = "jpeg")]
 pub fn decode_jpeg(bytes: &[u8]) -> Result<Picture, DecodeError> {
     use zune_jpeg::JpegDecoder;
@@ -301,7 +304,76 @@ pub fn decode_jpeg(bytes: &[u8]) -> Result<Picture, DecodeError> {
     let data = decoder
         .decode()
         .map_err(|e| DecodeError::Malformed(e.to_string()))?;
-    from_rgb(&data, size)
+    let picture = from_rgb(&data, size)?;
+    Ok(match decoder.exif().and_then(|exif| orientation(exif)) {
+        Some(way) => upright(&picture, way),
+        None => picture,
+    })
+}
+
+/// Which way up a camera held the picture, `2..=8`, from the first directory of
+/// its Exif data. `None` for upright, and for data that is not what it should be.
+#[cfg(feature = "jpeg")]
+fn orientation(exif: &[u8]) -> Option<u16> {
+    const ORIENTATION: u16 = 0x0112;
+    let big = match exif.get(..4)? {
+        b"MM\0*" => true,
+        b"II*\0" => false,
+        _ => return None,
+    };
+    let u16_at = |at: usize| {
+        let bytes = exif.get(at..at.checked_add(2)?)?.try_into().ok()?;
+        Some(if big {
+            u16::from_be_bytes(bytes)
+        } else {
+            u16::from_le_bytes(bytes)
+        })
+    };
+    let bytes = exif.get(4..8)?.try_into().ok()?;
+    let directory = if big {
+        u32::from_be_bytes(bytes)
+    } else {
+        u32::from_le_bytes(bytes)
+    } as usize;
+    // Entries of twelve bytes: a tag, a type, a count, and the value.
+    let first = directory.checked_add(2)?;
+    let entry = (0..usize::from(u16_at(directory)?))
+        .map_while(|n| first.checked_add(n * 12))
+        .find(|&at| u16_at(at) == Some(ORIENTATION))?;
+    u16_at(entry.checked_add(8)?).filter(|way| (2..=8).contains(way))
+}
+
+/// The picture as it was seen, from how Exif says that it is stored.
+#[cfg(feature = "jpeg")]
+fn upright(picture: &Picture, way: u16) -> Picture {
+    let (width, height) = (picture.size.width as usize, picture.size.height as usize);
+    let (right, bottom) = (width - 1, height - 1);
+    // From 5 on its rows are columns.
+    let (wide, tall) = if way >= 5 {
+        (height, width)
+    } else {
+        (width, height)
+    };
+    let mut pixels = Vec::with_capacity(picture.pixels.len());
+    for y in 0..tall {
+        pixels.extend((0..wide).map(|x| {
+            let (x, y) = match way {
+                2 => (right - x, y),
+                3 => (right - x, bottom - y),
+                4 => (x, bottom - y),
+                5 => (y, x),
+                6 => (y, bottom - x),
+                7 => (right - y, bottom - x),
+                8 => (right - y, x),
+                _ => (x, y),
+            };
+            picture.pixels[y * width + x]
+        }));
+    }
+    Picture {
+        pixels,
+        size: Size::new(wide as u32, tall as u32),
+    }
 }
 
 /// Decodes a GIF to its **first frame**, composed at the file's full logical
