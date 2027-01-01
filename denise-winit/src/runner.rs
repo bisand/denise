@@ -791,6 +791,7 @@ impl ApplicationHandler for Runner {
                 // Composed text only, and only on press. This is where `æøå` and
                 // dead-key output arrive; the physical key above cannot carry them.
                 if event.state.is_pressed()
+                    && keymap::types(modifiers)
                     && let Some(text) = event.text
                 {
                     for ch in text.chars().filter(|c| !c.is_control()) {

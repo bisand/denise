@@ -134,3 +134,26 @@ pub fn modifiers(state: ModifiersState) -> Modifiers {
         .set(Modifiers::ALT, state.alt_key())
         .set(Modifiers::SUPER, state.super_key())
 }
+
+/// Whether a key held with these types its character. On Linux winit says what
+/// the key would type without Ctrl, so Ctrl+A in a field would take everything
+/// and then put an `a` in its place. Ctrl and Alt together are AltGr on Windows.
+pub fn types(held: Modifiers) -> bool {
+    !held.contains(Modifiers::SUPER)
+        && (!held.contains(Modifiers::CTRL) || held.contains(Modifiers::ALT))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shortcut_types_nothing_and_altgr_does() {
+        let held = |keys: &[Modifiers]| keys.iter().fold(Modifiers::NONE, |m, &k| m.set(k, true));
+        assert!(types(held(&[])) && types(held(&[Modifiers::SHIFT])));
+        assert!(types(held(&[Modifiers::ALT])));
+        assert!(types(held(&[Modifiers::CTRL, Modifiers::ALT])));
+        assert!(!types(held(&[Modifiers::CTRL])));
+        assert!(!types(held(&[Modifiers::SUPER, Modifiers::SHIFT])));
+    }
+}
