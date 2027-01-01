@@ -11,7 +11,7 @@ use denise::{
 use denise_text::{TextEngine, TextStyle};
 
 use crate::motion::Wake;
-use crate::overlay::{Side, anchored};
+use crate::overlay::{Side, anchored_in};
 use crate::widget::{
     Animation, Event, EventCtx, Handled, MeasureCtx, Measured, Offer, PaintCtx, Widget,
 };
@@ -585,12 +585,13 @@ fn open<M: Clone + 'static>(
     let theme = *ui.theme();
     let geometry = Geometry::of(style, &theme, ui.text_mut());
     let size = geometry.panel_size(items, style, ui.text_mut());
-    let rect = anchored(surface, at, size, side, 0);
+    let room = ui.room();
+    let rect = anchored_in(surface, room, at, size, side, 0);
 
-    // The scene covers the surface: every pointer event while the menu is up
+    // The scene covers all there is: every pointer event while the menu is up
     // is the menu's to judge, which is what lets a press outside dismiss it
     // and a submenu open beside it without either being another scene.
-    let container = ui.push_popup_at(anchor, Rect::ZERO, surface, Side::Below)?;
+    let container = ui.push_popup_over(anchor, room)?;
     let menu = ui.add(
         container,
         Menu {
@@ -608,8 +609,10 @@ fn open<M: Clone + 'static>(
             }],
             pending: None,
             geometry,
+            surface: Rect::from_size(surface),
+            room,
         },
-        Rect::from_size(surface),
+        Rect::new(0, 0, room.width, room.height),
     )?;
     // So the keyboard works the moment it opens, and Escape has somewhere to
     // return focus from.
@@ -804,6 +807,9 @@ pub struct Menu<M> {
     /// to do about it once the pointer has rested there, and since when.
     pending: Option<Pending>,
     geometry: Geometry,
+    surface: Rect,
+    /// What the menu covers: the surface, or more. See [`Ui::set_room`](crate::Ui::set_room).
+    room: Rect,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -870,7 +876,7 @@ impl<M: 'static> Menu<M> {
     /// Opens the submenu of row `row` of panel `k`, closing whatever was open
     /// under `k`. Where it goes: beside the row, its first row level with it,
     /// and on the other side when that does not fit.
-    fn open_submenu(&mut self, k: usize, row: usize, text: &mut TextEngine, surface: Size) {
+    fn open_submenu(&mut self, k: usize, row: usize, text: &mut TextEngine) {
         self.panels.truncate(k + 1);
         let parent = self.panels[k].rect;
         let items = self.panel_items(k);
@@ -885,18 +891,28 @@ impl<M: 'static> Menu<M> {
         // Overlapping the parent by the inset, as desktops do, so the two
         // read as one thing; the first row of the child level with the row
         // that opened it.
-        let mut x = parent.right() - g.inset;
-        if x + w > surface.width as i32 && parent.x - w + g.inset >= 0 {
-            x = parent.x - w + g.inset;
+        let beside = |area: Rect, overlap: i32| {
+            let mut x = parent.right() - overlap;
+            if x + w > area.right() && parent.x - w + overlap >= area.x {
+                x = parent.x - w + overlap;
+            }
+            let x = x.clamp(area.x, (area.right() - w).max(area.x));
+            let y = (row_rect.y - g.pad_y).clamp(area.y, (area.bottom() - h).max(area.y));
+            Rect::new(x, y, w, h)
+        };
+        let mut rect = beside(self.surface, g.inset);
+        let covers = rect.intersect(&parent).is_some_and(|o| o.width > g.inset);
+        if self.room != self.surface && (covers || !self.surface.contains_rect(&rect)) {
+            // In a window of its own, which the desktop may put on the other
+            // side: an overlap would then be a strip missing from the parent.
+            rect = beside(self.room, 0);
         }
-        let x = x.clamp(0, (surface.width as i32 - w).max(0));
-        let y = (row_rect.y - g.pad_y).clamp(0, (surface.height as i32 - h).max(0));
         let mut path = self.panels[k].path.clone();
         path.push(row);
         self.panels[k].hovered = Some(row);
         self.panels.push(Panel {
             path,
-            rect: Rect::new(x, y, w, h),
+            rect,
             hovered: None,
             selected: None,
         });
@@ -985,8 +1001,7 @@ impl<M: 'static> Menu<M> {
             }
             Some(r) if opens => {
                 // A row with a submenu opens it now, closing any other.
-                let surface = Size::new(ctx.bounds.width as u32, ctx.bounds.height as u32);
-                self.open_submenu(k, r, ctx.text, surface);
+                self.open_submenu(k, r, ctx.text);
                 self.pending = None;
                 changed = true;
             }
@@ -1020,8 +1035,7 @@ impl<M: 'static> Menu<M> {
         }
         if !item.items.is_empty() {
             if !self.submenu_of(k, row) {
-                let surface = Size::new(ctx.bounds.width as u32, ctx.bounds.height as u32);
-                self.open_submenu(k, row, ctx.text, surface);
+                self.open_submenu(k, row, ctx.text);
             }
             self.pending = None;
             return Handled::Yes;
@@ -1062,8 +1076,7 @@ impl<M: 'static> Menu<M> {
             KeyCode::ArrowRight => {
                 match selected {
                     Some(row) if !items[row].items.is_empty() => {
-                        let surface = Size::new(ctx.bounds.width as u32, ctx.bounds.height as u32);
-                        self.open_submenu(deepest, row, ctx.text, surface);
+                        self.open_submenu(deepest, row, ctx.text);
                         let last = self.panels.len() - 1;
                         let child = self.panel_items(last);
                         self.panels[last].selected = Self::step(child, None, 1);
@@ -1093,8 +1106,7 @@ impl<M: 'static> Menu<M> {
             KeyCode::Enter | KeyCode::NumpadEnter => {
                 if let Some(row) = selected {
                     if !items[row].items.is_empty() {
-                        let surface = Size::new(ctx.bounds.width as u32, ctx.bounds.height as u32);
-                        self.open_submenu(deepest, row, ctx.text, surface);
+                        self.open_submenu(deepest, row, ctx.text);
                     } else {
                         let index = flat_index(&self.items, &self.panels[deepest].path, row);
                         ctx.emit((self.message)(MenuEvent::Picked(index)));
@@ -1110,22 +1122,28 @@ impl<M: 'static> Menu<M> {
         let theme = ctx.theme;
         let g = self.geometry;
         let panel = &self.panels[k];
-        let rect = panel.rect;
+        // The rectangles are where the tree has them, and this may be drawing
+        // somewhere else. See `Ui::paint_outside`.
+        let by = Point::new(ctx.bounds.x - self.room.x, ctx.bounds.y - self.room.y);
+        let rect = panel.rect.translate(by.x, by.y);
         let items = self.panel_items(k);
 
-        // A shadow under the panel, two soft steps of it, then the panel.
-        let s = i32::from(self.style.size_px).max(8);
-        let drop = (s / 6).max(2);
-        canvas.fill_rounded_rect(
-            rect.translate(0, drop).inflate(1),
-            g.radius_panel + 1,
-            Color::rgba(0, 0, 0, 28),
-        );
-        canvas.fill_rounded_rect(
-            rect.translate(0, drop / 2),
-            g.radius_panel,
-            Color::rgba(0, 0, 0, 40),
-        );
+        // A shadow under the panel, two soft steps of it, then the panel. One in a
+        // window of its own has whatever shadow the desktop gives it.
+        if self.surface.contains_rect(&panel.rect) {
+            let s = i32::from(self.style.size_px).max(8);
+            let drop = (s / 6).max(2);
+            canvas.fill_rounded_rect(
+                rect.translate(0, drop).inflate(1),
+                g.radius_panel + 1,
+                Color::rgba(0, 0, 0, 28),
+            );
+            canvas.fill_rounded_rect(
+                rect.translate(0, drop / 2),
+                g.radius_panel,
+                Color::rgba(0, 0, 0, 40),
+            );
+        }
         canvas.fill_rounded_rect(rect, g.radius_panel, theme.color(Role::Base200));
         canvas.stroke_rounded_rect(rect, g.radius_panel, g.border, theme.color(Role::Base300));
 
@@ -1198,6 +1216,10 @@ impl<M: 'static> Menu<M> {
 }
 
 impl<M: 'static> Widget<M> for Menu<M> {
+    fn drawn_at(&self) -> Vec<Rect> {
+        self.panels().collect()
+    }
+
     fn accepts_pointer(&self) -> bool {
         true
     }

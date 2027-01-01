@@ -541,6 +541,15 @@ pub trait Widget<M>: AsAny {
         Measured::NOTHING
     }
 
+    /// Where this widget draws, when it covers more than it draws on: an open
+    /// menu takes the whole room so as to hear a press anywhere, and draws only
+    /// its panels. Empty, the default, is everywhere.
+    ///
+    /// Asked of what is in a popup, for [`Ui::outside`](crate::Ui::outside).
+    fn drawn_at(&self) -> Vec<Rect> {
+        Vec::new()
+    }
+
     /// Returns `true` if the pointer can hit this widget.
     ///
     /// Non-interactive widgets are invisible to hit testing, so a [`Label`] inside

@@ -28,7 +28,7 @@ use winit::dpi::LogicalSize;
 use winit::event::{MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
-use winit::window::{Window, WindowId};
+use winit::window::{Window, WindowAttributes, WindowId};
 
 const WINDOW: Size = Size::new(520, 360);
 
@@ -134,8 +134,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Wait);
-    let mut app = App { live: None };
-    event_loop.run_app(&mut app)?;
+    event_loop.run_app(Box::new(App { live: None }))?;
     Ok(())
 }
 
@@ -169,7 +168,7 @@ struct App {
 
 /// Everything that exists only while the window does.
 struct Live {
-    window: Arc<Window>,
+    window: Arc<dyn Window>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     gpu: Gpu,
@@ -179,12 +178,12 @@ struct Live {
 }
 
 impl Live {
-    fn open(event_loop: &ActiveEventLoop) -> Result<Self, Box<dyn std::error::Error>> {
-        let attrs = Window::default_attributes()
+    fn open(event_loop: &dyn ActiveEventLoop) -> Result<Self, Box<dyn std::error::Error>> {
+        let attrs = WindowAttributes::default()
             .with_title("Denise — wgpu")
-            .with_inner_size(LogicalSize::new(WINDOW.width, WINDOW.height))
+            .with_surface_size(LogicalSize::new(WINDOW.width, WINDOW.height))
             .with_resizable(false);
-        let window = Arc::new(event_loop.create_window(attrs)?);
+        let window: Arc<dyn Window> = Arc::from(event_loop.create_window(attrs)?);
 
         let instance = wgpu::Instance::default();
         let surface = instance.create_surface(window.clone())?;
@@ -200,7 +199,7 @@ impl Live {
 
         // A non-sRGB format where one exists: Denise's colours are bytes meant
         // for the screen, and an sRGB target would convert them on the way in.
-        let physical = window.inner_size();
+        let physical = window.surface_size();
         let mut config = surface
             .get_default_config(&adapter, physical.width.max(1), physical.height.max(1))
             .ok_or("the adapter cannot present to this window")?;
@@ -276,7 +275,7 @@ impl Live {
 }
 
 impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+    fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
         if self.live.is_none() {
             match Live::open(event_loop) {
                 Ok(live) => self.live = Some(live),
@@ -288,30 +287,35 @@ impl ApplicationHandler for App {
         }
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        _id: WindowId,
+        event: WindowEvent,
+    ) {
         let Some(live) = self.live.as_mut() else {
             return;
         };
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::RedrawRequested => live.redraw(),
-            WindowEvent::Resized(size) => {
+            WindowEvent::SurfaceResized(size) => {
                 live.config.width = size.width.max(1);
                 live.config.height = size.height.max(1);
                 live.surface.configure(live.gpu.device(), &live.config);
                 live.window.request_redraw();
             }
-            WindowEvent::CursorMoved { position, .. } => {
+            WindowEvent::PointerMoved { position, .. } => {
                 live.pointer = Point::new(position.x as i32, position.y as i32);
                 let position = live.pointer;
                 live.handle(InputEvent::PointerMoved { position });
             }
-            WindowEvent::CursorLeft { .. } => live.handle(InputEvent::PointerLeft),
-            WindowEvent::MouseInput { state, button, .. } => {
-                let button = match button {
-                    MouseButton::Left => PointerButton::Left,
-                    MouseButton::Right => PointerButton::Right,
-                    MouseButton::Middle => PointerButton::Middle,
+            WindowEvent::PointerLeft { .. } => live.handle(InputEvent::PointerLeft),
+            WindowEvent::PointerButton { state, button, .. } => {
+                let button = match button.mouse_button() {
+                    Some(MouseButton::Left) => PointerButton::Left,
+                    Some(MouseButton::Right) => PointerButton::Right,
+                    Some(MouseButton::Middle) => PointerButton::Middle,
                     _ => return,
                 };
                 let state = match state {
@@ -330,6 +334,7 @@ impl ApplicationHandler for App {
                 let (delta_x, delta_y) = match delta {
                     MouseScrollDelta::LineDelta(x, y) => (x * 40.0, y * 40.0),
                     MouseScrollDelta::PixelDelta(p) => (p.x as f32, p.y as f32),
+                    _ => return,
                 };
                 let position = live.pointer;
                 live.handle(InputEvent::PointerScroll {
@@ -347,7 +352,7 @@ impl ApplicationHandler for App {
         }
     }
 
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
         let Some(live) = self.live.as_mut() else {
             return;
         };

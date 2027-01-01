@@ -87,8 +87,8 @@ pub fn key_code(key: PhysicalKey) -> KeyCode {
         W::ControlRight => KeyCode::ControlRight,
         W::AltLeft => KeyCode::AltLeft,
         W::AltRight => KeyCode::AltRight,
-        W::SuperLeft => KeyCode::SuperLeft,
-        W::SuperRight => KeyCode::SuperRight,
+        W::MetaLeft => KeyCode::SuperLeft,
+        W::MetaRight => KeyCode::SuperRight,
         W::CapsLock => KeyCode::CapsLock,
         W::NumLock => KeyCode::NumLock,
         W::ScrollLock => KeyCode::ScrollLock,
@@ -132,7 +132,7 @@ pub fn modifiers(state: ModifiersState) -> Modifiers {
         .set(Modifiers::SHIFT, state.shift_key())
         .set(Modifiers::CTRL, state.control_key())
         .set(Modifiers::ALT, state.alt_key())
-        .set(Modifiers::SUPER, state.super_key())
+        .set(Modifiers::SUPER, state.meta_key())
 }
 
 /// Whether a key held with these types its character. On Linux winit says what

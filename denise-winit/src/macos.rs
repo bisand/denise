@@ -35,7 +35,7 @@ use crate::Error;
 
 /// A [`denise::Surface`] over a winit window's `CALayer`.
 pub struct MacSurface {
-    window: Arc<Window>,
+    window: Arc<dyn Window>,
     layer: Retained<CALayer>,
     surface: ViewSurface,
     events: Vec<InputEvent>,
@@ -45,12 +45,12 @@ pub struct MacSurface {
 
 impl MacSurface {
     /// Makes the window's view layer-backed and binds a surface to its layer.
-    pub fn new(window: Arc<Window>) -> Result<Self, Error> {
-        let size = window.inner_size();
+    pub fn new(window: Arc<dyn Window>) -> Result<Self, Error> {
+        let size = window.surface_size();
         let size = Size::new(size.width, size.height);
         let scale = window.scale_factor() as f32;
 
-        let layer = layer_of(&window)?;
+        let layer = layer_of(&*window)?;
         let surface = ViewSurface::new(size, scale).map_err(|e| Error::Present(e.to_string()))?;
 
         let this = Self {
@@ -65,7 +65,7 @@ impl MacSurface {
     }
 
     /// The window this surface draws to.
-    pub fn window(&self) -> &Arc<Window> {
+    pub fn window(&self) -> &Arc<dyn Window> {
         &self.window
     }
 
@@ -133,7 +133,7 @@ impl MacSurface {
 }
 
 /// The `CALayer` behind a winit window, made if the view has not got one.
-fn layer_of(window: &Window) -> Result<Retained<CALayer>, Error> {
+fn layer_of(window: &dyn Window) -> Result<Retained<CALayer>, Error> {
     let handle = window
         .window_handle()
         .map_err(|e| Error::Present(e.to_string()))?;
@@ -192,7 +192,7 @@ impl MacSurface {
         };
 
         // And whether the view still hands out the layer we are talking to.
-        let same_layer = layer_of(&self.window)
+        let same_layer = layer_of(&*self.window)
             .map(|current| core::ptr::eq(&*current, &*self.layer))
             .unwrap_or(false);
 

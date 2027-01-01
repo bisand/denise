@@ -38,16 +38,18 @@ use winit::window::{Window, WindowAttributes};
 /// Applied at creation because that is when Windows wants it; platforms that tie
 /// windows together afterwards do it in [`adopt`] instead.
 #[cfg_attr(not(target_os = "windows"), expect(unused_variables))]
-pub fn own(attrs: WindowAttributes, owner: &Window) -> WindowAttributes {
+pub fn own(attrs: WindowAttributes, owner: &dyn Window) -> WindowAttributes {
     #[cfg(target_os = "windows")]
     {
-        use winit::platform::windows::WindowAttributesExtWindows;
+        use winit::platform::windows::WindowAttributesWindows;
         use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
         if let Ok(handle) = owner.window_handle()
             && let RawWindowHandle::Win32(handle) = handle.as_raw()
         {
-            return attrs.with_owner_window(handle.hwnd.get());
+            let owned = WindowAttributesWindows::default()
+                .with_owner_window(handle.hwnd.get() as *mut core::ffi::c_void);
+            return attrs.with_platform_attributes(Box::new(owned));
         }
     }
     attrs
@@ -56,7 +58,7 @@ pub fn own(attrs: WindowAttributes, owner: &Window) -> WindowAttributes {
 /// Ties an already-created `child` to `owner`, for platforms that cannot say it
 /// at creation.
 #[cfg_attr(not(target_os = "macos"), expect(unused_variables))]
-pub fn adopt(owner: &Window, child: &Window) {
+pub fn adopt(owner: &dyn Window, child: &dyn Window) {
     #[cfg(target_os = "macos")]
     {
         use objc2_app_kit::NSWindowOrderingMode;
@@ -74,7 +76,7 @@ pub fn adopt(owner: &Window, child: &Window) {
 /// Windows only, where it is half of what makes a dialog modal. Everywhere else
 /// the runner's own input blocking is the whole of it.
 #[cfg_attr(not(target_os = "windows"), expect(unused_variables))]
-pub fn set_enabled(window: &Window, enabled: bool) {
+pub fn set_enabled(window: &dyn Window, enabled: bool) {
     #[cfg(target_os = "windows")]
     {
         use winit::platform::windows::WindowExtWindows;
@@ -84,7 +86,9 @@ pub fn set_enabled(window: &Window, enabled: bool) {
 
 /// The `NSWindow` behind a winit window.
 #[cfg(target_os = "macos")]
-fn ns_window(window: &Window) -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
+pub(crate) fn ns_window(
+    window: &dyn Window,
+) -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
     use objc2_app_kit::NSView;
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 

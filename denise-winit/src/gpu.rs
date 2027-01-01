@@ -35,7 +35,7 @@ use crate::Error;
 /// [`denise::Surface`] — there is no frame of words to hand out — so an
 /// application reaches it only through [`DeniseApp::paint`](crate::DeniseApp::paint).
 pub struct GpuSurface {
-    window: Arc<Window>,
+    window: Arc<dyn Window>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     gpu: Gpu,
@@ -62,7 +62,7 @@ impl GpuSurface {
     /// Fails with [`Error::Gpu`] when wgpu finds no adapter that can present to
     /// this window, and with [`Error::Present`] when the window cannot be
     /// turned into a surface at all.
-    pub fn new(window: Arc<Window>) -> Result<Self, Error> {
+    pub fn new(window: Arc<dyn Window>) -> Result<Self, Error> {
         let instance = wgpu::Instance::default();
         let surface = instance
             .create_surface(window.clone())
@@ -78,7 +78,7 @@ impl GpuSurface {
         }))
         .map_err(|e| Error::Gpu(e.to_string()))?;
 
-        let inner = window.inner_size();
+        let inner = window.surface_size();
         let size = Size::new(inner.width, inner.height);
         let mut config = surface
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
@@ -110,7 +110,7 @@ impl GpuSurface {
     }
 
     /// The window this presents to.
-    pub fn window(&self) -> &Arc<Window> {
+    pub fn window(&self) -> &Arc<dyn Window> {
         &self.window
     }
 

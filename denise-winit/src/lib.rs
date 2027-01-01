@@ -77,7 +77,7 @@ pub enum Error {
     EventLoop(winit::error::EventLoopError),
 
     /// The window could not be created.
-    Window(winit::error::OsError),
+    Window(winit::error::CreateWindowError),
 
     /// softbuffer could not bind to the window or present.
     ///
@@ -129,8 +129,8 @@ impl From<winit::error::EventLoopError> for Error {
     }
 }
 
-impl From<winit::error::OsError> for Error {
-    fn from(err: winit::error::OsError) -> Self {
+impl From<winit::error::CreateWindowError> for Error {
+    fn from(err: winit::error::CreateWindowError) -> Self {
         Self::Window(err)
     }
 }
@@ -430,6 +430,31 @@ pub trait DeniseApp {
         let _ = present;
     }
 
+    /// How far popups and dialogs may reach, in the window's coordinates, told
+    /// before an [`update`](Self::update) whenever it has changed: the screen
+    /// around the window. `None` is no further than the window, which is how it
+    /// starts and how it stays on X11.
+    ///
+    /// For `Ui::set_room`. An application that leaves this and the two below as
+    /// they are keeps everything inside its window.
+    fn set_room(&mut self, room: Option<Rect>) {
+        let _ = room;
+    }
+
+    /// What is to be shown outside the window, from the bottom up: `Ui::outside`.
+    /// Each gets a small window of its own over this one, and the pointer there
+    /// is reported as if this window reached that far.
+    fn outside(&self) -> Vec<Rect> {
+        Vec::new()
+    }
+
+    /// Draws one of those: `Ui::paint_outside`. Always in software, and after
+    /// every frame this window draws. What is left as it was is transparent
+    /// where the pen's format has alpha, which it has everywhere but on Windows.
+    fn paint_outside(&mut self, rect: Rect, pen: &mut Pen<'_>) {
+        let _ = (rect, pen);
+    }
+
     /// Windows this application wants opened, taken once per frame.
     ///
     /// This is the whole of the secondary-window API, and what it hands back is
@@ -615,14 +640,13 @@ where
     A: DeniseApp + 'static,
     B: FnOnce(Size, f32) -> A + 'static,
 {
-    let event_loop = EventLoop::with_user_event().build()?;
+    let event_loop = EventLoop::new()?;
     let waker = Waker(event_loop.create_proxy());
-    let mut runner = Runner::new(config, boxed(build), waker);
-    event_loop.run_app(&mut runner)?;
-    match runner.error {
-        Some(err) => Err(err),
-        None => Ok(()),
-    }
+    let runner = Runner::new(config, boxed(build), waker);
+    let error = runner.error.clone();
+    event_loop.run_app(Box::new(runner))?;
+    let error = error.borrow_mut().take();
+    error.map_or(Ok(()), Err)
 }
 
 /// How a secondary window relates to the one that opened it.
@@ -722,17 +746,15 @@ type Build = Box<dyn FnOnce(Size, f32) -> Box<dyn DeniseApp>>;
 ///
 /// An application's [`update`](DeniseApp::update) then runs with whatever
 /// input there is, possibly none, and can take up what the waking thread left
-/// for it. Waking a loop that is already awake costs a message; waking one that
+/// for it. Waking a loop that is already awake costs nothing much; waking one that
 /// has finished does nothing. See [`DeniseApp::set_waker`].
 #[derive(Clone, Debug)]
-pub struct Waker(EventLoopProxy<()>);
+pub struct Waker(EventLoopProxy);
 
 impl Waker {
     /// Asks for a frame in every window.
     pub fn wake(&self) {
-        // The only failure is a loop that has already ended, which has nothing
-        // left to draw.
-        let _ = self.0.send_event(());
+        self.0.wake_up();
     }
 }
 
