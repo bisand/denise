@@ -98,6 +98,28 @@ pub fn anchored(surface: Size, anchor: Rect, size: Size, side: Side, gap: i32) -
     rect
 }
 
+/// Places a popup in the surface where there is room for it, and otherwise in
+/// `room`, which reaches beyond the surface. See [`Ui::set_room`](crate::Ui::set_room).
+///
+/// There is room when it covers neither the surface's edge nor its own anchor.
+pub(crate) fn anchored_in(
+    surface: Size,
+    room: Rect,
+    anchor: Rect,
+    size: Size,
+    side: Side,
+    gap: i32,
+) -> Rect {
+    let inside = anchored(surface, anchor, size, side, gap);
+    let area = Rect::from_size(surface);
+    if room == area || (area.contains_rect(&inside) && !inside.intersects(&anchor)) {
+        return inside;
+    }
+    let extent = Size::new(room.width as u32, room.height as u32);
+    let anchor = anchor.translate(-room.x, -room.y);
+    anchored(extent, anchor, size, side, gap).translate(room.x, room.y)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,6 +143,23 @@ mod tests {
 
         let before = anchored(SURFACE, ANCHOR, Size::new(160, 100), Side::Before, 4);
         assert_eq!(before.right(), ANCHOR.x - 4);
+    }
+
+    #[test]
+    fn a_popup_leaves_the_surface_only_when_it_has_to() {
+        let room = Rect::new(-500, -300, 2000, 1400);
+        let size = Size::new(160, 300);
+        let place = |room, anchor| anchored_in(SURFACE, room, anchor, size, Side::Below, 4);
+        let inside = Rect::new(300, 20, 120, 40);
+        assert_eq!(place(room, inside).y, 64);
+        // No room above or below it.
+        let middle = place(room, ANCHOR);
+        assert_eq!((middle.y, middle.bottom()), (244, 544));
+        // Nor below the surface.
+        let low = Rect::new(-500, -300, 2000, 820);
+        assert_eq!(place(low, ANCHOR).bottom(), 196);
+        // Nor anywhere but on the surface.
+        assert_eq!(place(Rect::from_size(SURFACE), ANCHOR).bottom(), 480);
     }
 
     /// The dropdown near the bottom edge: no room below, so it opens upwards.

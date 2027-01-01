@@ -86,7 +86,9 @@ pub fn set_enabled(window: &dyn Window, enabled: bool) {
 
 /// The `NSWindow` behind a winit window.
 #[cfg(target_os = "macos")]
-fn ns_window(window: &dyn Window) -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
+pub(crate) fn ns_window(
+    window: &dyn Window,
+) -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
     use objc2_app_kit::NSView;
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 

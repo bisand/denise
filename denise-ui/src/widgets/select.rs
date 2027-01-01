@@ -474,7 +474,12 @@ pub fn open_select<M: Clone + 'static>(
     // rows. A list of a hundred keyboard layouts sized to its content runs off
     // the surface, where no wheel or arrow key can reach the rows it hides.
     let surface = ui.bounds(ui.root())?;
-    let room = (surface.bottom() - anchor.bottom()).max(anchor.y - surface.y) - POPUP_MARGIN;
+    let beside = |area: Rect| (area.bottom() - anchor.bottom()).max(anchor.y - area.y);
+    let mut room = beside(surface) - POPUP_MARGIN;
+    if room < content {
+        // More than the surface, where popups may leave it.
+        room = beside(ui.room()) - POPUP_MARGIN;
+    }
     let height = content.min((room / row).max(1) * row);
 
     let container = ui.push_popup(

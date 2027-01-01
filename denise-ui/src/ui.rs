@@ -198,6 +198,10 @@ pub struct Ui<M: 'static> {
     /// Whether the tree still gets to decide the cursor's visibility. Cleared by
     /// the first `show_cursor`, which is a host taking the decision over.
     cursor_auto: bool,
+    /// See [`Ui::set_room`].
+    room: Option<Rect>,
+    /// Something changed beyond the surface, where the damage does not reach.
+    outside_dirty: bool,
 }
 
 impl<M: 'static> Ui<M> {
@@ -240,6 +244,8 @@ impl<M: 'static> Ui<M> {
             focus_changed: None,
             occluded: None,
             cursor_auto: true,
+            room: None,
+            outside_dirty: false,
         }
     }
 
@@ -400,6 +406,7 @@ impl<M: 'static> Ui<M> {
             dim,
             popup: None,
         });
+        self.reflow(root);
         self.order_dirty = true;
         self.set_focus(None);
         self.cancel_press();
@@ -475,16 +482,106 @@ impl<M: 'static> Ui<M> {
         size: Size,
         side: crate::overlay::Side,
     ) -> Option<NodeId> {
+        let rect = crate::overlay::anchored_in(self.size, self.room(), at, size, side, POPUP_GAP);
+        self.push_popup_over(anchor, rect)
+    }
+
+    /// Pushes a popup over exactly `rect`.
+    pub(crate) fn push_popup_over(&mut self, anchor: NodeId, rect: Rect) -> Option<NodeId> {
         if !self.contains(anchor) {
             return None;
         }
-        let rect = crate::overlay::anchored(self.size, at, size, side, POPUP_GAP);
         let root = self.push_scene(0);
         let container = self
             .add(root, Void, rect)
             .expect("a scene root can always take a child");
         self.scenes.last_mut().expect("just pushed").popup = Some(Popup { anchor, container });
         Some(container)
+    }
+
+    /// Lets popups and dialogs reach beyond the surface, as far as `room`, which
+    /// is in surface coordinates: the screen around a window, say. `None`, the
+    /// default, keeps everything inside, and is right wherever nothing can be
+    /// shown outside.
+    ///
+    /// What does not fit inside is then not drawn on the surface at all. It is
+    /// [`outside`](Ui::outside), and whoever set the room shows each of those in
+    /// a window of its own, drawn by [`paint_outside`](Ui::paint_outside). The
+    /// tree stays one tree in one set of coordinates: pointer events from such a
+    /// window are handed in moved by its rectangle's corner.
+    pub fn set_room(&mut self, room: Option<Rect>) {
+        if self.room == room {
+            return;
+        }
+        if !self.outside().is_empty() {
+            self.damage.add_full();
+        }
+        self.room = room;
+        let roots: Vec<NodeId> = self.scenes[1..].iter().map(|s| s.root).collect();
+        for root in roots {
+            self.reflow(root);
+        }
+    }
+
+    /// As far as popups and dialogs may reach: at least the surface.
+    pub fn room(&self) -> Rect {
+        let surface = Rect::from_size(self.size);
+        self.room.map_or(surface, |room| room.union(&surface))
+    }
+
+    /// The rectangles of what does not fit inside the surface, in surface
+    /// coordinates and from the bottom up. Empty without a [room](Ui::set_room).
+    pub fn outside(&self) -> Vec<Rect> {
+        let mut found: Vec<Rect> = Vec::new();
+        if self.room.is_none() {
+            return found;
+        }
+        let surface = Rect::from_size(self.size);
+        let drawer = self
+            .drawer
+            .and_then(|d| self.nodes.get(d.container)?.parent);
+        for scene in &self.scenes[1..] {
+            // A drawer starts beyond the edge in order to slide in from it.
+            if Some(scene.root) == drawer {
+                continue;
+            }
+            let children = |id| self.nodes.get(id).map_or(&[][..], |n| &n.children);
+            for &id in children(scene.root) {
+                let Some(node) = self.nodes.get(id).filter(|n| n.visible) else {
+                    continue;
+                };
+                let inner = node.children.iter().filter_map(|&c| self.nodes.get(c));
+                let mut shown: Vec<Rect> = inner.flat_map(|n| n.widget.drawn_at()).collect();
+                if shown.is_empty() {
+                    shown.push(node.bounds);
+                }
+                for rect in shown {
+                    if !surface.contains_rect(&rect)
+                        && !rect.is_empty()
+                        && !found.iter().any(|f| f.contains_rect(&rect))
+                    {
+                        found.push(rect);
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// Draws `rect`, one of [`outside`](Ui::outside), with its corner at the
+    /// pen's origin. Call after [`paint`](Ui::paint), whenever that had to be.
+    ///
+    /// A target with an alpha channel is to be transparent to begin with, and
+    /// stays so around round corners.
+    // shortcut: all of it, every time. A few hundred pixels square is cheap; a
+    // dialog the size of a screen with something moving in it would want damage.
+    pub fn paint_outside(&mut self, rect: Rect, canvas: &mut Pen<'_>) {
+        self.ensure_order();
+        if !canvas.format().has_alpha() {
+            // What a panel is made of, so that its round corners just are not.
+            canvas.clear(self.theme.color(Role::Base200));
+        }
+        self.paint_scenes(canvas, rect, 1, Point::new(-rect.x, -rect.y), &[]);
     }
 
     /// Closes the topmost scene if it is a popup, returning focus to its
@@ -2140,6 +2237,8 @@ impl<M: 'static> Ui<M> {
         if self.scrolled[self.scroll_head].is_some_and(|it| it.clip.intersects(&rect)) {
             self.scrolled[self.scroll_head] = None;
         }
+        self.outside_dirty |=
+            self.room.is_some() && !Rect::from_size(self.size).contains_rect(&rect);
         self.damage.add(rect);
     }
 
@@ -2164,7 +2263,7 @@ impl<M: 'static> Ui<M> {
     /// Returns `true` if anything has been marked dirty since the last present.
     #[inline]
     pub fn needs_paint(&self) -> bool {
-        !self.damage.is_clean()
+        self.outside_dirty || !self.damage.is_clean()
     }
 
     /// Marks the whole surface for repaint.
@@ -2197,8 +2296,9 @@ impl<M: 'static> Ui<M> {
     /// marking damage from `DeniseApp::update`, which happens ahead of `render`
     /// — asks here instead, and gets this frame's rectangles.
     ///
-    /// Empty when the whole surface is dirty, which [`Ui::needs_paint`]
-    /// distinguishes from nothing being dirty at all.
+    /// Empty when the whole surface is dirty, or only what is
+    /// [outside](Ui::outside) it, which [`Ui::needs_paint`] distinguishes from
+    /// nothing being dirty at all.
     #[inline]
     pub fn pending_damage(&self) -> &[Rect] {
         self.damage.pending()
@@ -2207,6 +2307,7 @@ impl<M: 'static> Ui<M> {
     /// Retires this frame's damage. Call after a successful present.
     #[inline]
     pub fn presented(&mut self) {
+        self.outside_dirty = false;
         self.damage.end_frame();
         self.scroll_head = (self.scroll_head + 1) % MAX_TRACKED_FRAMES;
         self.scrolled[self.scroll_head] = None;
@@ -2393,6 +2494,7 @@ impl<M: 'static> Ui<M> {
         };
 
         let base = self.theme.color(Role::Base100);
+        let outside = self.outside();
 
         for region in &regions[..count] {
             let mut region_canvas = canvas.with_clip(*region);
@@ -2401,36 +2503,7 @@ impl<M: 'static> Ui<M> {
             }
             region_canvas.clear(base);
 
-            // Only the topmost veil paints. Two modals stacked would otherwise
-            // double-dim everything under both, and a popup inside a modal must
-            // not darken the modal it serves.
-            let top_veil = self.scenes.iter().rposition(|s| s.dim > 0);
-            let mut start = 0;
-            for (index, scene) in self.scenes.iter().enumerate() {
-                let end = self.scene_end[index];
-                if scene.dim > 0 && top_veil == Some(index) {
-                    let veil = region_canvas.clip();
-                    region_canvas.fill_rect(veil, Color::rgba(0, 0, 0, scene.dim));
-                }
-                for &id in &self.order[start..end] {
-                    let Some(node) = self.nodes.get(id) else {
-                        continue;
-                    };
-                    if !node.paintable() || !node.clip.intersects(region) {
-                        continue;
-                    }
-                    let mut ctx = PaintCtx {
-                        theme: &self.theme,
-                        text: &mut self.text,
-                        bounds: node.bounds,
-                        state: node.state,
-                        now_ms: self.now_ms,
-                    };
-                    let mut widget_canvas = region_canvas.with_clip(node.clip);
-                    node.widget.paint(&mut ctx, &mut widget_canvas);
-                }
-                start = end;
-            }
+            self.paint_scenes(&mut region_canvas, *region, 0, Point::ZERO, &outside);
 
             self.toasts.paint(
                 &self.theme,
@@ -2444,6 +2517,62 @@ impl<M: 'static> Ui<M> {
             self.tooltip
                 .paint(&self.theme, self.size, &mut self.text, &mut region_canvas);
             self.cursor.paint(&self.theme, &mut region_canvas);
+        }
+    }
+
+    /// Draws what of the scenes from `first` up is in `region`, moved by `by`.
+    /// None of a popup or dialog is drawn in `apart`.
+    fn paint_scenes(
+        &mut self,
+        canvas: &mut Pen<'_>,
+        region: Rect,
+        first: usize,
+        by: Point,
+        apart: &[Rect],
+    ) {
+        // Only the topmost veil paints. Two modals stacked would otherwise
+        // double-dim everything under both, and a popup inside a modal must
+        // not darken the modal it serves.
+        let top_veil = self.scenes.iter().rposition(|s| s.dim > 0);
+        let mut pieces = vec![region];
+        for (index, scene) in self.scenes.iter().enumerate().skip(first) {
+            // Outside the surface there is nothing under the first of them.
+            let over = first == 0 || index > first;
+            if scene.dim > 0 && top_veil == Some(index) && over {
+                let veil = canvas.clip();
+                canvas.fill_rect(veil, Color::rgba(0, 0, 0, scene.dim));
+            }
+            if index == 1 {
+                for rect in apart {
+                    let around = pieces.iter().flat_map(|piece| piece.difference(rect));
+                    pieces = around.collect();
+                }
+            }
+            let start = index
+                .checked_sub(1)
+                .map_or(0, |under| self.scene_end[under]);
+            for &id in &self.order[start..self.scene_end[index]] {
+                let Some(node) = self.nodes.get(id) else {
+                    continue;
+                };
+                if !node.paintable() {
+                    continue;
+                }
+                for piece in &pieces {
+                    let Some(clip) = node.clip.intersect(piece) else {
+                        continue;
+                    };
+                    let mut ctx = PaintCtx {
+                        theme: &self.theme,
+                        text: &mut self.text,
+                        bounds: node.bounds.translate(by.x, by.y),
+                        state: node.state,
+                        now_ms: self.now_ms,
+                    };
+                    let mut widget_canvas = canvas.with_clip(clip.translate(by.x, by.y));
+                    node.widget.paint(&mut ctx, &mut widget_canvas);
+                }
+            }
         }
     }
 
@@ -2462,6 +2591,7 @@ impl<M: 'static> Ui<M> {
         self.paint(&mut frame);
         drop(frame);
         surface.present(self.damage.resolved())?;
+        self.outside_dirty = false;
         self.damage.end_frame();
         Ok(true)
     }
@@ -3054,6 +3184,7 @@ impl<M: 'static> Ui<M> {
                 (local.translate(origin.x, origin.y), clip, disabled)
             }
             None => match self.nodes.get(id) {
+                Some(node) if node.scene > 0 => (node.layout, self.room(), false),
                 Some(node) => (node.layout, Rect::from_size(self.size), false),
                 None => return,
             },
@@ -3065,7 +3196,10 @@ impl<M: 'static> Ui<M> {
                 continue;
             };
             node.bounds = rect;
-            node.clip = rect.intersect(&clip).unwrap_or(Rect::ZERO);
+            // A popup's root is the surface and its content may leave it.
+            let root = node.parent.is_none();
+            let shown = if root { clip } else { rect };
+            node.clip = shown.intersect(&clip).unwrap_or(Rect::ZERO);
             let disabled = disabled || !node.enabled;
             node.state = node.state.set(VisualState::DISABLED, disabled);
             // The scroll offset happens here and only here.

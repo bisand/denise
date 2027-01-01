@@ -489,7 +489,7 @@ impl Runner {
 }
 
 /// The window's `wl_surface`.
-fn surface_of(window: &dyn Window) -> Option<*mut std::ffi::c_void> {
+pub(super) fn surface_of(window: &dyn Window) -> Option<*mut std::ffi::c_void> {
     match window.window_handle().ok()?.as_raw() {
         RawWindowHandle::Wayland(handle) => Some(handle.surface.as_ptr()),
         _ => None,
@@ -497,7 +497,7 @@ fn surface_of(window: &dyn Window) -> Option<*mut std::ffi::c_void> {
 }
 
 /// A file with `bytes` in it that only whoever is given it can get at.
-fn nameless(bytes: &[u8]) -> std::io::Result<File> {
+pub(super) fn nameless(bytes: &[u8]) -> std::io::Result<File> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR").ok_or(std::io::ErrorKind::NotFound)?;
     let path = Path::new(&dir).join(format!("denise-{}", std::process::id()));
     let mut options = File::options();

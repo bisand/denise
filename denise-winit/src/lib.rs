@@ -430,6 +430,31 @@ pub trait DeniseApp {
         let _ = present;
     }
 
+    /// How far popups and dialogs may reach, in the window's coordinates, told
+    /// before an [`update`](Self::update) whenever it has changed: the screen
+    /// around the window. `None` is no further than the window, which is how it
+    /// starts and how it stays on X11.
+    ///
+    /// For `Ui::set_room`. An application that leaves this and the two below as
+    /// they are keeps everything inside its window.
+    fn set_room(&mut self, room: Option<Rect>) {
+        let _ = room;
+    }
+
+    /// What is to be shown outside the window, from the bottom up: `Ui::outside`.
+    /// Each gets a small window of its own over this one, and the pointer there
+    /// is reported as if this window reached that far.
+    fn outside(&self) -> Vec<Rect> {
+        Vec::new()
+    }
+
+    /// Draws one of those: `Ui::paint_outside`. Always in software, and after
+    /// every frame this window draws. What is left as it was is transparent
+    /// where the pen's format has alpha, which it has everywhere but on Windows.
+    fn paint_outside(&mut self, rect: Rect, pen: &mut Pen<'_>) {
+        let _ = (rect, pen);
+    }
+
     /// Windows this application wants opened, taken once per frame.
     ///
     /// This is the whole of the secondary-window API, and what it hands back is

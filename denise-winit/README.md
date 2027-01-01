@@ -141,6 +141,41 @@ example.
 nothing about a second tree; a kiosk build links `denise-drm` and never compiles a
 line of this. The portable way to ask a question is still `Ui::push_scene`.
 
+## Menus and dialogs larger than the window
+
+An application that passes three calls on to its tree has what does not fit inside
+its window shown outside it, as menus are everywhere else:
+
+```rust
+# use denise::{DamageTracker, Frame, InputEvent, Pen, Rect};
+# use denise_winit::DeniseApp;
+# struct Main { ui: Ui }
+# struct Ui;
+# impl Ui {
+#   fn set_room(&mut self, _: Option<Rect>) {}
+#   fn outside(&self) -> Vec<Rect> { Vec::new() }
+#   fn paint_outside(&mut self, _: Rect, _: &mut Pen<'_>) {}
+# }
+impl DeniseApp for Main {
+    fn set_room(&mut self, room: Option<Rect>) {
+        self.ui.set_room(room);
+    }
+    fn outside(&self) -> Vec<Rect> {
+        self.ui.outside()
+    }
+    fn paint_outside(&mut self, rect: Rect, pen: &mut Pen<'_>) {
+        self.ui.paint_outside(rect, pen);
+    }
+#   fn update(&mut self, _: &[InputEvent], _: &mut DamageTracker) {}
+#   fn render(&mut self, _: &mut Frame<'_>, _: &[Rect]) {}
+}
+```
+
+The tree is still one tree, and the keyboard stays with the window. What fits inside
+is drawn inside. Round corners are transparent on macOS and Wayland; on Windows 11
+the system rounds them. On X11, which has no such windows in winit, everything stays
+inside.
+
 ## Files dragged to and from other programs
 
 On Wayland only, so far: winit has neither half of it there, and this backend does

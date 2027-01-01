@@ -33,6 +33,9 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::ModifiersState;
 use winit::window::{Window, WindowAttributes, WindowId};
 
+mod popups;
+use popups::{Popup, Screen};
+
 #[cfg(feature = "gpu")]
 use crate::GpuSurface;
 use crate::{
@@ -109,6 +112,12 @@ impl Backend {
 }
 
 struct WindowState {
+    /// What is shown outside it, each over the one before.
+    popups: Vec<Popup>,
+    /// What the application was last told of the room around the window.
+    room: Option<Rect>,
+    /// It has drawn, so what is outside may have changed.
+    popups_due: bool,
     window: Arc<dyn Window>,
     surface: Backend,
     app: Box<dyn DeniseApp>,
@@ -155,6 +164,8 @@ pub(crate) struct Runner {
     pending: Vec<(WindowId, WindowRequest)>,
     /// Shared with [`run_with`](crate::run_with): the loop keeps the runner.
     pub(crate) error: Rc<RefCell<Option<Error>>>,
+    /// What shows popups, where there can be any. X11 has none in winit.
+    popups: Option<Screen>,
     /// Handed to every application as its window opens.
     waker: Waker,
     /// From the first window on that drags files, and `None` where that is not
@@ -166,6 +177,7 @@ pub(crate) struct Runner {
 impl Runner {
     pub(crate) fn new(config: WindowConfig, build: Build, waker: Waker) -> Self {
         Self {
+            popups: None,
             waker,
             config,
             build: Some(build),
@@ -338,6 +350,9 @@ impl Runner {
         self.windows.insert(
             id,
             WindowState {
+                popups: Vec::new(),
+                room: None,
+                popups_due: false,
                 damage: DamageTracker::new(surface.size()),
                 // What `with_title` above already put in the bar, so the first
                 // frame does not set it again.
@@ -374,6 +389,7 @@ impl Runner {
             let Some(mut closed) = self.windows.remove(&doomed) else {
                 continue;
             };
+            closed.close_popups(0);
             closed.app.exiting();
             if let (Modality::Modal, Some(owner_id)) = (closed.modality, closed.owner) {
                 unblocked.push(owner_id);
@@ -462,9 +478,14 @@ impl Runner {
     }
 
     fn draw(&mut self, event_loop: &dyn ActiveEventLoop, id: WindowId) {
+        self.tell_room(id);
         match self.draw_frame(id) {
             // A zero-sized or minimised window has nothing to draw; not an error.
-            Ok(_) => {}
+            Ok(drawn) => {
+                if let Some(state) = self.windows.get_mut(&id) {
+                    state.popups_due |= drawn;
+                }
+            }
             Err(err) => return self.fail(event_loop, err),
         }
 
@@ -652,6 +673,7 @@ impl ApplicationHandler for Runner {
         let Some(build) = self.build.take() else {
             return;
         };
+        self.popups = Screen::new(event_loop);
         let config = self.config.clone();
         match self.spawn(event_loop, &config, build, None, Modality::Independent) {
             Ok(id) => self.main = Some(id),
@@ -684,9 +706,9 @@ impl ApplicationHandler for Runner {
     }
 
     fn window_event(&mut self, event_loop: &dyn ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        if !self.windows.contains_key(&id) {
+        let Some((id, event)) = self.of_popup(id, event) else {
             return;
-        }
+        };
 
         match event {
             WindowEvent::RedrawRequested => return self.draw(event_loop, id),
@@ -906,6 +928,7 @@ impl ApplicationHandler for Runner {
             return;
         }
         self.open_pending(event_loop);
+        self.show_popups(event_loop);
 
         // Every window that has gone leaves the run when the last one does. The
         // main window normally ends it first — this is for the application that
@@ -946,6 +969,7 @@ impl Drop for Runner {
         let links: Vec<Link> = self.links().collect();
         for id in exiting_order(&links, self.main) {
             if let Some(state) = self.windows.get_mut(&id) {
+                state.close_popups(0);
                 state.app.exiting();
             }
         }
