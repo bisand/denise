@@ -84,6 +84,18 @@ pub fn set_enabled(window: &dyn Window, enabled: bool) {
     }
 }
 
+/// Whether what lies over a window damages it, as it does on X11. Everybody
+/// else keeps what each window has drawn.
+pub fn may_have_holes(window: &dyn Window) -> bool {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let handle = window.window_handle().map(|handle| handle.as_raw());
+    matches!(
+        handle,
+        Ok(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_))
+    )
+}
+
 /// The `NSWindow` behind a winit window.
 #[cfg(target_os = "macos")]
 pub(crate) fn ns_window(

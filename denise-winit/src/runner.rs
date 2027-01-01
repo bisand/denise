@@ -10,8 +10,10 @@
 //!
 //! [`run_with`]: crate::run_with
 
+mod drags;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod files;
+mod uri;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -130,6 +132,8 @@ struct WindowState {
     fingers: Vec<usize>,
     /// When the next frame is due, or `None` to wait for input.
     next_frame: Option<Instant>,
+    /// Whether the redraw that comes is for that, and not the system's own.
+    redraw_asked: bool,
     /// The window this one was opened from, and `None` for the main window or a
     /// window the application asked to be [`Modality::Independent`].
     owner: Option<WindowId>,
@@ -172,6 +176,8 @@ pub(crate) struct Runner {
     /// done: see [`DeniseApp::drags_files`].
     #[cfg(all(unix, not(target_os = "macos")))]
     files: Option<files::Files>,
+    /// The same, where it is not Wayland.
+    drags: Option<drags::Drags>,
 }
 
 impl Runner {
@@ -187,6 +193,7 @@ impl Runner {
             error: Rc::default(),
             #[cfg(all(unix, not(target_os = "macos")))]
             files: None,
+            drags: None,
         }
     }
 
@@ -337,9 +344,18 @@ impl Runner {
 
         let mut app = build(surface.size(), surface.scale_factor());
         app.set_waker(self.waker.clone());
-        #[cfg(all(unix, not(target_os = "macos")))]
-        if self.files.is_none() && app.drags_files() {
-            self.files = files::Files::new(event_loop, self.waker.clone());
+        if app.drags_files() {
+            #[cfg(all(unix, not(target_os = "macos")))]
+            if self.files.is_none() {
+                self.files = files::Files::new(event_loop, self.waker.clone());
+            }
+            #[cfg(all(unix, not(target_os = "macos")))]
+            let wayland = self.files.is_some();
+            #[cfg(not(all(unix, not(target_os = "macos"))))]
+            let wayland = false;
+            if !wayland {
+                self.drags.get_or_insert_default();
+            }
         }
         app.presenting(match surface {
             Backend::Software(_) => Present::Software,
@@ -365,6 +381,7 @@ impl Runner {
                 cursor: Point::ZERO,
                 fingers: Vec::new(),
                 next_frame: Some(Instant::now()),
+                redraw_asked: false,
                 owner: owned_by.filter(|_| modality != Modality::Independent),
                 modality,
                 frame_interval: config.frame_interval,
@@ -479,7 +496,7 @@ impl Runner {
 
     fn draw(&mut self, event_loop: &dyn ActiveEventLoop, id: WindowId) {
         self.tell_room(id);
-        match self.draw_frame(id) {
+        match self.draw_frame(event_loop, id) {
             // A zero-sized or minimised window has nothing to draw; not an error.
             Ok(drawn) => {
                 if let Some(state) = self.windows.get_mut(&id) {
@@ -532,7 +549,11 @@ impl Runner {
 
     /// Runs one update/render/present cycle. `Ok(false)` means the surface was not
     /// in a drawable state and the frame was skipped.
-    fn draw_frame(&mut self, id: WindowId) -> Result<bool, Error> {
+    fn draw_frame(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: WindowId,
+    ) -> Result<bool, Error> {
         let requests = {
             let Some(state) = self.windows.get_mut(&id) else {
                 return Ok(false);
@@ -551,6 +572,7 @@ impl Runner {
         // of what the window has never shown.
         #[cfg(all(unix, not(target_os = "macos")))]
         self.drag_files(id);
+        self.ask_drags(event_loop, id);
 
         self.paint(id)
     }
@@ -686,6 +708,8 @@ impl ApplicationHandler for Runner {
     fn proxy_wake_up(&mut self, _event_loop: &dyn ActiveEventLoop) {
         #[cfg(all(unix, not(target_os = "macos")))]
         self.hear_files();
+        #[cfg(target_os = "macos")]
+        self.end_drag();
         let now = Instant::now();
         for state in self.windows.values_mut() {
             state.next_frame = Some(now);
@@ -698,8 +722,9 @@ impl ApplicationHandler for Runner {
         // a clean timeout never draws at all there. Compare against the deadline
         // instead: it is the same test, and it survives spurious wake-ups.
         let now = Instant::now();
-        for state in self.windows.values() {
+        for state in self.windows.values_mut() {
             if state.next_frame.is_some_and(|next| now >= next) {
+                state.redraw_asked = true;
                 state.window.request_redraw();
             }
         }
@@ -709,9 +734,25 @@ impl ApplicationHandler for Runner {
         let Some((id, event)) = self.of_popup(id, event) else {
             return;
         };
+        if self.of_drag(event_loop, id, &event) {
+            return;
+        }
 
         match event {
-            WindowEvent::RedrawRequested => return self.draw(event_loop, id),
+            WindowEvent::RedrawRequested => {
+                // X11 with no compositor: it was asked for because something
+                // that lay over the window has gone, and left a hole there.
+                //
+                // shortcut: a hole that is made just as a frame is due is not
+                // told from it, and stays until what is there changes.
+                if let Some(state) = self.windows.get_mut(&id)
+                    && !std::mem::take(&mut state.redraw_asked)
+                    && owner::may_have_holes(&*state.window)
+                {
+                    state.damage.add_full();
+                }
+                return self.draw(event_loop, id);
+            }
 
             WindowEvent::SurfaceResized(size) => return self.on_resize(id, size),
 

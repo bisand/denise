@@ -1,7 +1,8 @@
 //! Files dragged to and from other programs, on Wayland.
 //!
-//! winit has no word for it there, in either direction, so this speaks to the
-//! compositor itself: over winit's own connection, because a drag is refused
+//! winit had no word for it there when this was written. It has one since 0.31,
+//! which knows nothing of what is said of Hyprland below, so this still speaks
+//! to the compositor itself: over winit's own connection, because a drag is refused
 //! from any other, and with an event queue of its own, which a thread waits at.
 //! The thread only passes on what it hears; everything is decided on the
 //! loop's thread, in [`Runner::hear_files`].
@@ -12,11 +13,9 @@
 //! of the window wherever it does.
 
 use std::collections::HashMap;
-use std::ffi::OsString;
 use std::fs::File;
 use std::io::{Read as _, Write as _};
 use std::os::fd::AsFd as _;
-use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -45,7 +44,7 @@ use winit::raw_window_handle::{
 };
 use winit::window::{Window, WindowId};
 
-use super::Runner;
+use super::{Runner, uri};
 use crate::{Drag, DropAction, FilesOver, Picture, Waker};
 
 /// What every program that drags files calls a list of them.
@@ -509,20 +508,8 @@ pub(super) fn nameless(bytes: &[u8]) -> std::io::Result<File> {
 }
 
 fn list(files: &[PathBuf]) -> String {
-    let mut list = String::new();
-    for file in files {
-        list += "file://";
-        for &byte in file.as_os_str().as_bytes() {
-            match byte {
-                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'/' | b'-' | b'.' | b'_' | b'~' => {
-                    list.push(byte.into());
-                }
-                _ => list += &format!("%{byte:02X}"),
-            }
-        }
-        list += "\r\n";
-    }
-    list
+    let uris = files.iter().filter_map(|file| uri::of(file));
+    uris.map(|uri| uri + "\r\n").collect()
 }
 
 /// All of them or none: part of what was dragged is worse than nothing.
@@ -530,31 +517,8 @@ fn paths(list: &[u8]) -> Option<Vec<PathBuf>> {
     list.split(|&b| b == b'\n')
         .map(<[u8]>::trim_ascii)
         .filter(|line| !line.is_empty() && !line.starts_with(b"#"))
-        .map(|uri| {
-            let path = uri.strip_prefix(b"file://")?;
-            let path = path.strip_prefix(b"localhost").unwrap_or(path);
-            path.starts_with(b"/").then_some(())?;
-            Some(OsString::from_vec(decoded(path)).into())
-        })
+        .map(uri::path)
         .collect()
-}
-
-fn decoded(path: &[u8]) -> Vec<u8> {
-    let hex = |at: usize| (*path.get(at)? as char).to_digit(16).map(|d| d as u8);
-    let (mut out, mut at) = (Vec::with_capacity(path.len()), 0);
-    while at < path.len() {
-        match (path[at], hex(at + 1), hex(at + 2)) {
-            (b'%', Some(high), Some(low)) => {
-                out.push(high << 4 | low);
-                at += 3;
-            }
-            (byte, ..) => {
-                out.push(byte);
-                at += 1;
-            }
-        }
-    }
-    out
 }
 
 /// What the thread hears, and passes on.
@@ -755,6 +719,8 @@ delegate_noop!(Ears: ignore WlSurface);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt as _;
 
     #[test]
     fn names_come_back_as_they_were_and_other_computers_are_refused() {

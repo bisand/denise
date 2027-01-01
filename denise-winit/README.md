@@ -178,10 +178,9 @@ inside.
 
 ## Files dragged to and from other programs
 
-On Wayland only, so far: winit has neither half of it there, and this backend does
-both itself, over winit's connection. An application says `drags_files`, hands over
-what is to go with `take_drag` while the button is down, and answers `files_over`
-with what a drop would do where the pointer is:
+An application says `drags_files`, hands over what is to go with `take_drag` while
+the button is down, and answers `files_over` with what a drop would do where the
+pointer is:
 
 ```rust
 # use std::path::PathBuf;
@@ -207,8 +206,17 @@ impl DeniseApp for Folder {
 ```
 
 Dropping moves or copies nothing by itself: the program they are dropped on does.
-Only files on this computer are heard of. On X11, macOS and Windows none of these
-calls is ever made.
+Only files on this computer are heard of.
+
+| | Dropped here | Dragged away |
+|---|---|---|
+| Wayland | to copy or move | at once |
+| macOS, Windows | to copy or move | once the pointer leaves the window |
+| X11 | to copy | no: winit cannot |
+
+On Windows the program they come from is always told of a copy, whatever is done
+with them: one that is told its files were moved may delete them before they are. On
+macOS nothing can be dropped here while Command is held, which winit does not know.
 
 ## What a frame costs here, and why it is not what a panel costs
 
