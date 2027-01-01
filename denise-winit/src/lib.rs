@@ -41,6 +41,7 @@ mod runner;
 #[cfg(not(target_os = "macos"))]
 mod surface;
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use denise::{BufferAge, DamageTracker, Frame, InputEvent, Pen, Point, Rect, Size};
@@ -476,6 +477,114 @@ pub trait DeniseApp {
     fn take_windows(&mut self) -> Vec<WindowRequest> {
         Vec::new()
     }
+
+    /// Whether this application drags files, or has them dropped on it. Asked
+    /// once, as the window opens; none of the calls below is made in a run where
+    /// no window has said so.
+    ///
+    /// **Wayland only, so far.** winit has neither half of it there, so this
+    /// backend does both itself. Everywhere else none of them is ever made, and
+    /// an application that moves files about inside its own window goes on
+    /// getting the pointer's events for it, as it does here for a drag the
+    /// compositor turned down.
+    fn drags_files(&self) -> bool {
+        false
+    }
+
+    /// Files to drag from the window, taken once per frame.
+    ///
+    /// To be handed over while the left button is down, once the pointer has
+    /// moved far enough to be dragging. From then on the pointer is the
+    /// compositor's: the window hears [`InputEvent::PointerLeft`] and no
+    /// release, and where the files are over this window they come back as
+    /// [`files_over`](DeniseApp::files_over), like anybody else's.
+    fn take_drag(&mut self) -> Option<Drag> {
+        None
+    }
+
+    /// Whether what [`take_drag`](DeniseApp::take_drag) handed over is still to
+    /// be dragged. Asked once per frame; `false` lets go of it with nothing
+    /// done, which is what Escape is for where the compositor does not see to
+    /// that itself.
+    fn still_dragging(&self) -> bool {
+        true
+    }
+
+    /// That drag is over: dropped somewhere, or called off.
+    ///
+    /// The program they were dropped on has done whatever it does with them,
+    /// or is about to. If they were to be moved, it moves them.
+    fn drag_ended(&mut self) {}
+
+    /// Files are held over the window, and have come, moved or been given
+    /// another action since the last call. The answer is what dropping them
+    /// there would do; `None` is nothing.
+    ///
+    /// It is a wish. Most desktops let the user's keys choose, and say what
+    /// they made of it in [`FilesOver::settled`]; to answer that back instead
+    /// of what this application would do by itself would hold on to it after
+    /// the key is let go of.
+    fn files_over(&mut self, over: &FilesOver<'_>) -> Option<DropAction> {
+        let _ = over;
+        None
+    }
+
+    /// The files that were over the window are not any more, and nothing is to
+    /// be done with them.
+    fn files_left(&mut self) {}
+
+    /// Files were dropped at `at`, for this application to copy or to move.
+    ///
+    /// `action` is what it is to be, which need not be what
+    /// [`files_over`](DeniseApp::files_over) answered last.
+    fn files_dropped(&mut self, files: Vec<PathBuf>, at: Point, action: DropAction) {
+        let _ = (files, at, action);
+    }
+}
+
+/// Files for other programs to have, by being dragged to them. See
+/// [`DeniseApp::take_drag`].
+#[derive(Clone, Debug)]
+pub struct Drag {
+    /// Where they are, from the root.
+    pub files: Vec<PathBuf>,
+    /// What to show at the pointer where it is not over the window they are
+    /// from, which draws its own.
+    pub picture: Option<Picture>,
+}
+
+/// A picture with its top left corner at the pointer's tip. What is to be beside
+/// the pointer leaves room for it, and has nothing there.
+#[derive(Clone, Debug)]
+pub struct Picture {
+    /// `0xAARRGGBB`, with the colours already multiplied by the alpha, row by
+    /// row from the top.
+    pub pixels: Vec<u32>,
+    /// In physical pixels.
+    pub size: Size,
+}
+
+/// What dropping files does to them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropAction {
+    /// They are there as well.
+    Copy,
+    /// They are there instead.
+    Move,
+}
+
+/// Files that are held over a window. See [`DeniseApp::files_over`].
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct FilesOver<'a> {
+    /// Where they are. All are on this computer: if one is not, the
+    /// application hears of none.
+    pub files: &'a [PathBuf],
+    /// Where the pointer is, in the window's physical pixels.
+    pub at: Point,
+    /// What the desktop has settled on, if it does that: what dropping them now
+    /// will be, whatever this application would rather have.
+    pub settled: Option<DropAction>,
 }
 
 /// Opens a window and runs `app` until it exits.

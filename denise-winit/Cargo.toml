@@ -46,6 +46,12 @@ winit = { workspace = true }
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 softbuffer = { workspace = true }
 
+# Dragging files to and from other programs, which winit does not do there. The
+# same crate winit speaks to the compositor with, so that it can be spoken to
+# over the same connection.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+wayland-client = { workspace = true }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 denise-macos = { workspace = true }
 objc2 = { workspace = true }

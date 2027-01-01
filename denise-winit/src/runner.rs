@@ -10,6 +10,9 @@
 //!
 //! [`run_with`]: crate::run_with
 
+#[cfg(all(unix, not(target_os = "macos")))]
+mod files;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -145,6 +148,10 @@ pub(crate) struct Runner {
     pub(crate) error: Option<Error>,
     /// Handed to every application as its window opens.
     waker: Waker,
+    /// From the first window on that drags files, and `None` where that is not
+    /// done: see [`DeniseApp::drags_files`].
+    #[cfg(all(unix, not(target_os = "macos")))]
+    files: Option<files::Files>,
 }
 
 impl Runner {
@@ -157,6 +164,8 @@ impl Runner {
             main: None,
             pending: Vec::new(),
             error: None,
+            #[cfg(all(unix, not(target_os = "macos")))]
+            files: None,
         }
     }
 
@@ -303,6 +312,10 @@ impl Runner {
 
         let mut app = build(surface.size(), surface.scale_factor());
         app.set_waker(self.waker.clone());
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if self.files.is_none() && app.drags_files() {
+            self.files = files::Files::new(event_loop, self.waker.clone());
+        }
         app.presenting(match surface {
             Backend::Software(_) => Present::Software,
             #[cfg(feature = "gpu")]
@@ -499,6 +512,10 @@ impl Runner {
         };
         self.pending
             .extend(requests.into_iter().map(|request| (id, request)));
+        // Before it is painted, so that a picture of what is dragged can be one
+        // of what the window has never shown.
+        #[cfg(all(unix, not(target_os = "macos")))]
+        self.drag_files(id);
 
         self.paint(id)
     }
@@ -631,6 +648,8 @@ impl ApplicationHandler for Runner {
     /// A [`Waker`]'s message: every window is due a frame now, as it would be
     /// for input.
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, (): ()) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        self.hear_files();
         let now = Instant::now();
         for state in self.windows.values_mut() {
             state.next_frame = Some(now);
