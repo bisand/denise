@@ -107,7 +107,7 @@ windows = "0.62"
 windows-core = "0.62"
 wayland-client = { version = "0.31", features = ["system"] }
 winit = "0.30"
-wgpu = "30"
+wgpu = "31"
 pollster = "1.0"
 softbuffer = "0.4"
 
