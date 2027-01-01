@@ -52,6 +52,10 @@ softbuffer = { workspace = true }
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 wayland-client = { workspace = true }
 
+# Which keys are down while files are dragged here, which winit does not say.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_UI_Input_KeyboardAndMouse"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 denise-macos = { workspace = true }
 objc2 = { workspace = true }
@@ -64,6 +68,24 @@ objc2-app-kit = { workspace = true, features = [
     "NSGraphics",
     "NSView",
     "NSWindow",
+    # The rest is for files that are dragged away: `runner/drags/macos.rs`.
+    "NSApplication",
+    "NSBitmapImageRep",
+    "NSDragging",
+    "NSDraggingItem",
+    "NSDraggingSession",
+    "NSEvent",
+    "NSImage",
+    "NSImageRep",
+    "NSPasteboard",
+    "NSResponder",
+] }
+objc2-foundation = { workspace = true, features = [
+    "NSArray",
+    "NSGeometry",
+    "NSObject",
+    "NSString",
+    "NSURL",
 ] }
 objc2-core-foundation = { workspace = true, features = ["CFCGTypes"] }
 objc2-io-surface = { workspace = true, features = ["IOSurfaceRef"] }

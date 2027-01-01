@@ -840,12 +840,14 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-core-foundation",
+ "objc2-foundation",
  "objc2-io-surface",
  "objc2-quartz-core",
  "pollster 1.0.3",
  "softbuffer",
  "wayland-client",
  "wgpu",
+ "windows-sys 0.61.2",
  "winit",
 ]
 

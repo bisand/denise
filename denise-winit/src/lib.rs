@@ -507,11 +507,11 @@ pub trait DeniseApp {
     /// once, as the window opens; none of the calls below is made in a run where
     /// no window has said so.
     ///
-    /// **Wayland only, so far.** winit has neither half of it there, so this
-    /// backend does both itself. Everywhere else none of them is ever made, and
-    /// an application that moves files about inside its own window goes on
-    /// getting the pointer's events for it, as it does here for a drag the
-    /// compositor turned down.
+    /// On X11 files can only be dropped here, and only to be copied:
+    /// [`take_drag`](DeniseApp::take_drag) is never asked there, since winit
+    /// cannot drag anything away. An application that moves files about inside
+    /// its own window goes on getting the pointer's events for it, as it does
+    /// for a drag the desktop turned down.
     fn drags_files(&self) -> bool {
         false
     }
@@ -520,17 +520,22 @@ pub trait DeniseApp {
     ///
     /// To be handed over while the left button is down, once the pointer has
     /// moved far enough to be dragging. From then on the pointer is the
-    /// compositor's: the window hears [`InputEvent::PointerLeft`] and no
+    /// desktop's: the window hears [`InputEvent::PointerLeft`] and no
     /// release, and where the files are over this window they come back as
     /// [`files_over`](DeniseApp::files_over), like anybody else's.
+    ///
+    /// "Then" is at once on Wayland. On macOS and Windows it is when the pointer
+    /// leaves the window, if it does: until that the window goes on getting the
+    /// pointer's events, the release among them.
     fn take_drag(&mut self) -> Option<Drag> {
         None
     }
 
     /// Whether what [`take_drag`](DeniseApp::take_drag) handed over is still to
     /// be dragged. Asked once per frame; `false` lets go of it with nothing
-    /// done, which is what Escape is for where the compositor does not see to
-    /// that itself.
+    /// done, which is what Escape is for where the desktop does not see to
+    /// that itself. On macOS and Windows it does, once it has the pointer, and
+    /// this is not asked any more.
     fn still_dragging(&self) -> bool {
         true
     }
